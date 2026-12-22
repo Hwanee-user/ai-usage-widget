@@ -95,7 +95,7 @@ pub struct Model {
     pub ring_space: bool,
     /// With numbers inside: gap in pixels (at 100% scaling) between the number and the ring.
     pub ring_margin: u32,
-    /// Leave out the `5h` / `W` labels, showing only the numbers.
+    /// Leave out the `5h` / `주` labels, showing only the numbers.
     pub hide_labels: bool,
     /// Show `42` instead of `42%`.
     pub hide_percent: bool,
@@ -318,7 +318,7 @@ fn layout(m: &Model, h: i32, scale: f32, vertical: bool) -> Frame {
             };
             let gap_name = if names && icon > 0 { s(3.0) } else { 0 };
             // Line the column's rows up: each field is as wide as its widest value.
-            let labels = [enc("5h"), enc("W"), enc("F")];
+            let labels = [enc("5h"), enc("주"), enc("F")];
             // Which of 5h / week / Fable are shown, as indexes into `labels`.
             let ids: Vec<usize> = [!m.hide_five, !m.hide_week, !m.hide_fable && rows.iter().any(|r| r.fable.is_some())]
                 .iter()

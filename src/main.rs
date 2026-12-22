@@ -230,7 +230,7 @@ struct State {
     icon_size: u32,
     /// Leave out the Claude mark.
     label_mode: u32,
-    /// Leave out the `5h` / `W` labels.
+    /// Leave out the `5h` / `주` labels.
     hide_labels: bool,
     hide_percent: bool,
     /// Sit at the taskbar's left end instead of next to the tray.
