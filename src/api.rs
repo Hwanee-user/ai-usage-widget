@@ -86,31 +86,6 @@ pub fn has_login(dir: &Path) -> bool {
     creds_path(dir).is_file()
 }
 
-/// A name for the account in `dir`: its email from Claude Code's
-/// `.claude.json`, or the folder name.
-pub fn account_label(dir: &Path) -> String {
-    // With CLAUDE_CONFIG_DIR, `.claude.json` sits inside the folder;
-    // for the default `~/.claude` it sits next to it, in the home folder.
-    let mut candidates = vec![dir.join(".claude.json")];
-    if dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case(".claude")) {
-        if let Some(parent) = dir.parent() {
-            candidates.push(parent.join(".claude.json"));
-        }
-    }
-    for path in candidates {
-        let email = fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| v["oauthAccount"]["emailAddress"].as_str().map(str::to_string));
-        if let Some(e) = email.filter(|e| !e.is_empty()) {
-            return e;
-        }
-    }
-    dir.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| dir.display().to_string())
-}
-
 struct Creds {
     root: Value,
     access: String,

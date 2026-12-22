@@ -81,8 +81,6 @@ pub struct Model {
     /// Text size in pixels at 100% scaling.
     pub font_size: u32,
     pub label_mode: u32,
-    /// Draw the pixel-art mark instead of the asterisk.
-    pub pixel_icon: bool,
     /// Icon size in pixels at 100% scaling.
     pub icon_size: u32,
     /// Draw a progress ring for each limit.
@@ -635,7 +633,6 @@ fn layout(m: &Model, h: i32, scale: f32, vertical: bool) -> Frame {
             use crate::Kind;
             let x = if vertical { (w - header_w) / 2 } else { x };
             let mark = match kind {
-                Kind::Claude if m.pixel_icon => draw_pixel_mark(icon),
                 Kind::Claude => draw_mark(icon),
                 Kind::Codex => box_filter(include_bytes!("../assets/openai.a8"), icon as usize),
                 Kind::Agy => box_filter(include_bytes!("../assets/gemini.a8"), icon as usize),
@@ -705,39 +702,6 @@ fn rounded_rect_cov(x: f32, y: f32, l: f32, t: f32, r: f32, b: f32, rad: f32) ->
     let cy = y.clamp(t + rad, b - rad);
     let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - rad;
     (0.5 - d).clamp(0.0, 1.0)
-}
-
-/// Pixel-art mark (Claude Code's little creature), as wide as the asterisk.
-/// Cells may cover part of a pixel; edge pixels get the covered fraction.
-fn draw_pixel_mark(size: i32) -> Vec<f32> {
-    const ART: [&[u8; 12]; 8] = [
-        b"..########..",
-        b"..########..",
-        b"..#.####.#..",
-        b"############",
-        b"..########..",
-        b"..########..",
-        b"..#.#..#.#..",
-        b"..#.#..#.#..",
-    ];
-    let cell = size as f32 / 12.0;
-    let oy = (size as f32 - 8.0 * cell) / 2.0;
-    // How much of pixel `p` the span [a, b) covers.
-    let overlap = |p: i32, a: f32, b: f32| (b.min(p as f32 + 1.0) - a.max(p as f32)).max(0.0);
-    let mut out = vec![0f32; (size * size) as usize];
-    for (r, row) in ART.iter().enumerate() {
-        for (c, _) in row.iter().enumerate().filter(|(_, ch)| **ch == b'#') {
-            let (x0, y0) = (c as f32 * cell, oy + r as f32 * cell);
-            let (x1, y1) = (x0 + cell, y0 + cell);
-            for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(size) {
-                for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(size) {
-                    let v = &mut out[(y * size + x) as usize];
-                    *v = (*v + overlap(x, x0, x1) * overlap(y, y0, y1)).min(1.0);
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Claude's asterisk-like mark: 12 rounded spokes of slightly varying length.

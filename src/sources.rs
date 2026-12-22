@@ -12,8 +12,6 @@ pub(crate) struct Reading {
     pub usage: Usage,
     pub details: Vec<String>,
     pub as_of: Option<i64>,
-    pub group: Option<String>,
-    pub groups: Vec<String>,
 }
 
 const TAIL_BYTES: u64 = 512 * 1024;
@@ -137,7 +135,7 @@ pub(crate) fn find_agy(path: Option<&Path>) -> Option<PathBuf> {
         })
 }
 
-pub(crate) fn agy(path: Option<&Path>, group: Option<&str>) -> Result<Reading, FetchError> {
+pub(crate) fn agy(path: Option<&Path>) -> Result<Reading, FetchError> {
     let exe = find_agy(path)
         .ok_or_else(|| FetchError::NotSetUp("agy를 찾을 수 없습니다".into()))?;
     let work = PathBuf::from(std::env::var_os("LOCALAPPDATA")
@@ -183,7 +181,7 @@ pub(crate) fn agy(path: Option<&Path>, group: Option<&str>) -> Result<Reading, F
     stderr.recv_timeout(output_deadline.saturating_duration_since(Instant::now()))
         .map_err(|_| output_timeout())?.map_err(io_error)?;
     if status.success() {
-        if let Some(reading) = parse_agy(&out, group) {
+        if let Some(reading) = parse_agy(&out) {
             return Ok(reading);
         }
     }
@@ -192,22 +190,20 @@ pub(crate) fn agy(path: Option<&Path>, group: Option<&str>) -> Result<Reading, F
     Err(FetchError::Other(format!("agy 사용량을 가져오지 못했습니다: {snippet}")))
 }
 
-fn parse_agy(bytes: &[u8], group: Option<&str>) -> Option<Reading> {
+fn parse_agy(bytes: &[u8]) -> Option<Reading> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     if value["status"].as_str() != Some("SUCCESS") {
         return None;
     }
     let groups: Vec<_> = value["command"]["data"]["groups"].as_array()?.iter()
         .filter_map(|g| Some((g["name"].as_str()?, &g["buckets"]))).collect();
-    let selected = groups.iter().position(|(name, _)| Some(*name) == group)
-        .or_else(|| groups.iter().position(|(name, _)| name.contains("Gemini")))
-        .unwrap_or(0);
-    let &(name, _) = groups.get(selected)?;
-    let mut reading = Reading {
-        group: Some(name.into()),
-        groups: groups.iter().map(|(name, _)| (*name).into()).collect(),
-        ..Reading::default()
-    };
+    let gemini = groups.iter().position(|(name, _)| name.contains("Gemini"));
+    let selected = gemini.unwrap_or(0);
+    groups.get(selected)?;
+    let mut reading = Reading::default();
+    if gemini.is_some() {
+        reading.details.push("Gemini 모델 기준".into());
+    }
     for (i, (name, buckets)) in groups.into_iter().enumerate() {
         let mut usage = Usage::default();
         for bucket in buckets.as_array().into_iter().flatten() {
@@ -288,20 +284,21 @@ mod tests {
     }
 
     #[test]
-    fn agy_sample_and_group_selection() {
+    fn agy_prefers_gemini_and_keeps_other_groups_in_details() {
         let bytes = include_bytes!("../samples/agy-usage.json");
-        let reading = parse_agy(bytes, Some("unknown")).unwrap();
-        assert_eq!(reading.group.as_deref(), Some("Gemini Models"));
+        let mut value: Value = serde_json::from_slice(bytes).unwrap();
+        value["command"]["data"]["groups"].as_array_mut().unwrap().reverse();
+        let reading = parse_agy(&serde_json::to_vec(&value).unwrap()).unwrap();
         assert_eq!(reading.usage.five_hour.unwrap().percent, 0.0);
         assert!((reading.usage.weekly.unwrap().percent - 16.6).abs() < 0.01);
+        assert_eq!(reading.details, ["Gemini 모델 기준", "Claude and GPT models: 5시간 0% · 주간 0%"]);
+    }
+
+    #[test]
+    fn agy_falls_back_to_first_group_without_gemini() {
+        let bytes = include_str!("../samples/agy-usage.json").replace("Gemini Models", "Other models");
+        let reading = parse_agy(bytes.as_bytes()).unwrap();
+        assert!((reading.usage.weekly.unwrap().percent - 16.6).abs() < 0.01);
         assert_eq!(reading.details, ["Claude and GPT models: 5시간 0% · 주간 0%"]);
-
-        let reading = parse_agy(bytes, Some("Claude and GPT models")).unwrap();
-        assert_eq!(reading.group.as_deref(), Some("Claude and GPT models"));
-        assert_eq!(reading.usage.weekly.unwrap().resets_at, None);
-
-        let bytes = String::from_utf8_lossy(bytes).replace("Gemini Models", "Other models");
-        let reading = parse_agy(bytes.as_bytes(), None).unwrap();
-        assert_eq!(reading.group.as_deref(), Some("Other models"));
     }
 }
