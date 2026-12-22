@@ -132,6 +132,7 @@ pub(crate) fn find_agy(path: Option<&Path>) -> Option<PathBuf> {
         .and_then(|p| fs::canonicalize(p).ok().filter(|p| p.is_file()))
         .or_else(|| {
             std::env::split_paths(&std::env::var_os("PATH")?)
+                .filter(|dir| dir.is_absolute())
                 .find_map(|p| fs::canonicalize(p.join("agy.exe")).ok().filter(|p| p.is_file()))
         })
 }
