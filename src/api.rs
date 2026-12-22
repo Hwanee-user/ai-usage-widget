@@ -51,10 +51,10 @@ pub enum FetchError {
 impl FetchError {
     pub fn message(&self) -> String {
         match self {
-            FetchError::NoLogin => "No Claude Code login found. Run `claude` and sign in.".into(),
-            FetchError::LoginExpired => "Login expired. Run `claude` and sign in again.".into(),
-            FetchError::RateLimited => "Rate limited, retrying later.".into(),
-            FetchError::Busy => "Login is being refreshed, retrying.".into(),
+            FetchError::NoLogin => "Claude Code 로그인이 없습니다. claude를 실행해 로그인하세요.".into(),
+            FetchError::LoginExpired => "로그인이 만료되었습니다. claude를 실행해 다시 로그인하세요.".into(),
+            FetchError::RateLimited => "요청 한도를 초과했습니다. 잠시 후 다시 시도합니다.".into(),
+            FetchError::Busy => "로그인을 갱신하고 있습니다. 잠시 후 다시 시도합니다.".into(),
             FetchError::Other(s) => s.clone(),
         }
     }
@@ -202,13 +202,13 @@ fn refresh(dir: &Path, rejected: Option<&str>) -> Result<String, FetchError> {
         200 => {}
         400 | 401 | 403 => return Err(FetchError::LoginExpired),
         429 => return Err(FetchError::RateLimited),
-        s => return Err(FetchError::Other(format!("Token refresh failed (HTTP {s})"))),
+        s => return Err(FetchError::Other(format!("토큰 갱신에 실패했습니다 (HTTP {s})"))),
     }
     let r: Value = serde_json::from_slice(&resp.body)
-        .map_err(|_| FetchError::Other("Bad token response".into()))?;
+        .map_err(|_| FetchError::Other("토큰 응답 형식이 올바르지 않습니다".into()))?;
     let access = r["access_token"]
         .as_str()
-        .ok_or_else(|| FetchError::Other("Bad token response".into()))?
+        .ok_or_else(|| FetchError::Other("토큰 응답 형식이 올바르지 않습니다".into()))?
         .to_string();
     let now = now_ms();
     let o = &mut c.root["claudeAiOauth"];
@@ -234,7 +234,7 @@ fn refresh(dir: &Path, rejected: Option<&str>) -> Result<String, FetchError> {
         .and_then(|_| fs::rename(&tmp, &path))
         .map_err(|e| {
             let _ = fs::remove_file(&tmp);
-            FetchError::Other(format!("Could not save refreshed login: {e}"))
+            FetchError::Other(format!("갱신한 로그인 정보를 저장할 수 없습니다: {e}"))
         })?;
     Ok(access)
 }
@@ -296,10 +296,10 @@ pub fn fetch(dir: &Path) -> Result<Usage, FetchError> {
         200 => {}
         401 | 403 => return Err(FetchError::LoginExpired),
         429 => return Err(FetchError::RateLimited),
-        s => return Err(FetchError::Other(format!("Usage request failed (HTTP {s})"))),
+        s => return Err(FetchError::Other(format!("사용량 요청에 실패했습니다 (HTTP {s})"))),
     }
     let v: Value = serde_json::from_slice(&resp.body)
-        .map_err(|_| FetchError::Other("Bad usage response".into()))?;
+        .map_err(|_| FetchError::Other("사용량 응답 형식이 올바르지 않습니다".into()))?;
     Ok(parse_usage(&v))
 }
 

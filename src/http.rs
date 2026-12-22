@@ -24,7 +24,7 @@ impl Drop for Handle {
 
 fn check(h: *mut c_void, what: &str) -> Result<Handle, String> {
     if h.is_null() {
-        Err(format!("{what} failed ({})", last_error()))
+        Err(format!("{what} 실패 ({})", last_error()))
     } else {
         Ok(Handle(h))
     }
@@ -51,12 +51,12 @@ pub fn request(
                 null(),
                 0,
             ),
-            "WinHttpOpen",
+            "WinHTTP 초기화",
         )?;
         WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 15_000);
         let conn = check(
             WinHttpConnect(session.0, wide(host).as_ptr(), 443, 0),
-            "connect",
+            "연결",
         )?;
         let req = check(
             WinHttpOpenRequest(
@@ -68,7 +68,7 @@ pub fn request(
                 null(),
                 WINHTTP_FLAG_SECURE,
             ),
-            "open request",
+            "요청 열기",
         )?;
         let hdrs = wide(headers);
         let (bptr, blen) = match body {
@@ -76,10 +76,10 @@ pub fn request(
             None => (null(), 0),
         };
         if WinHttpSendRequest(req.0, hdrs.as_ptr(), u32::MAX, bptr, blen, blen, 0) == 0 {
-            return Err(format!("network error ({})", last_error()));
+            return Err(format!("네트워크 오류 ({})", last_error()));
         }
         if WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0 {
-            return Err(format!("network error ({})", last_error()));
+            return Err(format!("네트워크 오류 ({})", last_error()));
         }
         let mut status: u32 = 0;
         let mut size = 4u32;
@@ -95,7 +95,7 @@ pub fn request(
         loop {
             let mut avail = 0u32;
             if WinHttpQueryDataAvailable(req.0, &mut avail) == 0 {
-                return Err(format!("read error ({})", last_error()));
+                return Err(format!("읽기 오류 ({})", last_error()));
             }
             if avail == 0 {
                 break;
@@ -104,7 +104,7 @@ pub fn request(
             out.resize(start + avail as usize, 0);
             let mut read = 0u32;
             if WinHttpReadData(req.0, out[start..].as_mut_ptr() as *mut c_void, avail, &mut read) == 0 {
-                return Err(format!("read error ({})", last_error()));
+                return Err(format!("읽기 오류 ({})", last_error()));
             }
             out.truncate(start + read as usize);
             if read == 0 {

@@ -55,6 +55,8 @@ pub const CLAUDE_ORANGE: Rgba = Rgba(0.851, 0.467, 0.341, 1.0); // #D97757
 
 /// One account's numbers.
 pub struct Row {
+    pub kind: crate::Kind,
+    pub label: String,
     pub five: Option<f64>,
     pub week: Option<f64>,
     /// Fable's weekly limit; its group only shows when some account has one.
@@ -78,8 +80,7 @@ pub struct Model {
     pub show_left: bool,
     /// Text size in pixels at 100% scaling.
     pub font_size: u32,
-    /// Leave out the Claude mark.
-    pub hide_icon: bool,
+    pub label_mode: u32,
     /// Draw the pixel-art mark instead of the asterisk.
     pub pixel_icon: bool,
     /// Icon size in pixels at 100% scaling.
@@ -212,8 +213,8 @@ fn layout(m: &Model, h: i32, scale: f32, vertical: bool) -> Frame {
     let pal = palette(m.dark);
     let s = |v: f32| (v * scale).round() as i32;
     // Vertical lines are sized as on a 32 px tall taskbar.
-    let mut h = if vertical { s(32.0) } else { h };
-    let empty = [Row { five: None, week: None, fable: None, roll: None, stale: false }];
+    let mut h = if vertical { s(32.0) } else { h }.max(1);
+    let empty = [Row { kind: crate::Kind::Claude, label: "Claude".into(), five: None, week: None, fable: None, roll: None, stale: false }];
     let rows: &[Row] = if m.rows.is_empty() { &empty } else { &m.rows };
     // Vertical: every account in one column, one line per limit.
     let rows_per_col = if vertical { rows.len() } else { m.rows_per_col.clamp(1, MAX_ROWS_PER_COLUMN) };
@@ -245,7 +246,7 @@ fn layout(m: &Model, h: i32, scale: f32, vertical: bool) -> Frame {
         // "Space around the rings": 14 % of the row free above and below instead of
         // reaching the taskbar's edges (vertical lines have their own spacing).
         let fill = if inside && m.ring_space && !vertical { (row_h * 0.72).round() as i32 } else { row_h as i32 - s(2.0) };
-        let ring_d = if !m.rings { 0 } else { fill.clamp(1, s(if inside { 34.0 } else { 16.0 })) };
+        let ring_d = if !m.rings { 0 } else { fill.clamp(1, s(if inside { 34.0 } else { 16.0 }).max(1)) };
         let ring_gap = if m.rings && !inside { s(5.0) } else { 0 };
         let mut small_px = ((ring_d as f32 * 0.32).round() as i32).max(1);
         let mut f_small = make_font(
@@ -288,10 +289,9 @@ fn layout(m: &Model, h: i32, scale: f32, vertical: bool) -> Frame {
         }
 
         let dim = |stale: bool, c: Rgba| if stale { Rgba(c.0, c.1, c.2, c.3 * 0.5) } else { c };
-        let all_stale = rows.iter().all(|r| r.stale);
         let pad_l = s(8.0);
-        let icon = if m.hide_icon { 0 } else { s(m.icon_size as f32).min(h) };
-        let gap_icon = if m.hide_icon { 0 } else { s(7.0) };
+        let names = m.label_mode != 1;
+        let gap_icon = s(7.0);
         let gap_lv = if m.hide_labels { 0 } else { s(5.0) };
         let gap_div = s(10.0);
         let div_w = s(1.0).max(1);
@@ -299,21 +299,24 @@ fn layout(m: &Model, h: i32, scale: f32, vertical: bool) -> Frame {
         let div_h = if per_col == 1 { s(20.0) } else { (row_h as i32 - s(2.0)).max(1) };
 
         let mut x = pad_l;
-        let mut icon_x = x;
+        let mut marks = Vec::new();
+        let mut centered_names = Vec::new();
         let pad_v = s(6.0);
         // Vertical: the icon gets a line of its own, then each limit one line.
-        let mut y = pad_v + if icon > 0 { icon + pad_v } else { 0 };
+        let mut y = pad_v;
         let line_h = ((font_px as f32 * 1.6).round() as i32).max(ring_d + s(4.0));
         let mut hlines = Vec::new();
-        if !vertical {
-            x += icon + gap_icon;
-        }
         let mut segs = Vec::new();
         let mut dividers = Vec::new();
         let mut rings = Vec::new();
         let enc = |t: &str| -> Vec<u16> { t.encode_utf16().collect() };
         let columns: Vec<&[Row]> = rows.chunks(rows_per_col).collect();
         for (ci, col) in columns.iter().enumerate() {
+            let single = vertical || col.len() == 1;
+            let icon = if m.label_mode == 0 { 0 } else {
+                s(m.icon_size as f32).min(if single { h } else { (row_h * 0.8) as i32 }).max(0)
+            };
+            let gap_name = if names && icon > 0 { s(3.0) } else { 0 };
             // Line the column's rows up: each field is as wide as its widest value.
             let labels = [enc("5h"), enc("W"), enc("F")];
             // Which of 5h / week / Fable are shown, as indexes into `labels`.
@@ -338,6 +341,13 @@ fn layout(m: &Model, h: i32, scale: f32, vertical: bool) -> Frame {
                     value_w[g] = value_w[g].max(measure(&v[g], if inside { f_small } else { f_value }));
                 }
             }
+            let name_w = if names {
+                col.iter().map(|row| measure(&enc(&row.label), f_value)).max().unwrap_or(0)
+            } else {
+                0
+            };
+            let header_w = icon + gap_name + name_w;
+            let header_x = x;
             let mut group_x = vec![pad_l; groups];
             let mut div_x = vec![0; groups];
             if vertical {
@@ -346,7 +356,9 @@ fn layout(m: &Model, h: i32, scale: f32, vertical: bool) -> Frame {
                 label_w.iter_mut().for_each(|l| *l = lw);
                 let vw = value_w.iter().copied().max().unwrap_or(0);
                 x = pad_l + lw + gap_lv + if inside { ring_d } else { ring_d + ring_gap + vw };
+                x = x.max(pad_l + header_w);
             } else {
+                x += header_w + gap_icon;
                 for g in 0..groups {
                     group_x[g] = x;
                     x += label_w[g] + gap_lv + if inside { ring_d } else { ring_d + ring_gap + value_w[g] } + gap_div;
@@ -358,7 +370,32 @@ fn layout(m: &Model, h: i32, scale: f32, vertical: bool) -> Frame {
                 }
             }
             for (ri, (row, vals)) in col.iter().zip(&values).enumerate() {
-                let (y0, y1) = row_band(ri);
+                let (y0, y1) = if single { (0, h) } else { row_band(ri) };
+                let (left, top, bottom) = if vertical {
+                    let top = y;
+                    y += icon.max(if names { line_h } else { 0 });
+                    (0, top, y)
+                } else {
+                    (header_x, y0, y1)
+                };
+                if vertical {
+                    y += pad_v;
+                }
+                if icon > 0 {
+                    marks.push((row.kind, row.stale, left, top + (bottom - top - icon) / 2, header_w, icon));
+                }
+                if names {
+                    let text = enc(&row.label);
+                    let width = measure(&text, f_value);
+                    segs.push(Seg {
+                        text, bold: true, small: false, x: left + icon + gap_name,
+                        w: width, y0: top, y1: bottom, color: dim(row.stale, pal.value),
+                        blur: 0, slack: s(2.0),
+                    });
+                    if vertical {
+                        centered_names.push((segs.len() - 1, header_w));
+                    }
+                }
                 // Eased progress of a rolling change (ease in-out cubic) and its speed, for the blur.
                 let (p, speed) = match row.roll {
                     Some((_, t)) if t < 0.5 => (4.0 * t * t * t, 12.0 * t * t),
@@ -463,10 +500,13 @@ fn layout(m: &Model, h: i32, scale: f32, vertical: bool) -> Frame {
                 x += gap_div;
             }
         }
-        let w = if vertical { x + pad_l } else { x + pad_r };
+        let w = (if vertical { x + pad_l } else { x + pad_r }).max(1);
         if vertical {
             h = y + pad_v;
-            icon_x = (w - icon) / 2;
+            h = h.max(1);
+            for (index, header_w) in centered_names {
+                segs[index].x += (w - header_w) / 2;
+            }
             for &hy in &hlines {
                 dividers.push(Divider { x0: pad_l, x1: w - pad_l, y0: hy, y1: hy + div_w });
             }
@@ -487,6 +527,13 @@ fn layout(m: &Model, h: i32, scale: f32, vertical: bool) -> Frame {
         };
         let mut bits = std::ptr::null_mut();
         let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if bits.is_null() {
+            DeleteDC(dc);
+            for font in [f_label, f_value, f_small] {
+                DeleteObject(font);
+            }
+            return Frame { w, h, px: vec![[0, 0, 0, 1]; (w * h) as usize] };
+        }
         let old_bmp = SelectObject(dc, bmp);
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, 0x00FFFFFF);
@@ -537,8 +584,8 @@ fn layout(m: &Model, h: i32, scale: f32, vertical: bool) -> Frame {
 
         // Hover pill (rounded rect, like taskbar buttons).
         let (top, bottom) = (s(4.0) as f32, (h - s(4.0)) as f32);
-        if m.hover {
-            let r = s(4.0) as f32;
+        if m.hover && bottom > top {
+            let r = (s(4.0) as f32).min(w as f32 / 2.0).min((bottom - top) / 2.0).max(0.0);
             for y in 0..h {
                 for xx in 0..w {
                     let cov = rounded_rect_cov(xx as f32 + 0.5, y as f32 + 0.5, 0.0, top, w as f32, bottom, r);
@@ -584,13 +631,28 @@ fn layout(m: &Model, h: i32, scale: f32, vertical: bool) -> Frame {
             }
         }
 
-        // Claude mark.
-        let iy = if vertical { pad_v } else { (h - icon) / 2 };
-        let mark = if m.pixel_icon { draw_pixel_mark(icon) } else { draw_mark(icon) };
-        for y in 0..icon {
-            for xx in 0..icon {
-                let cov = mark[(y * icon + xx) as usize];
-                over(&mut buf, ((iy + y) * w + icon_x + xx) as usize, dim(all_stale, CLAUDE_ORANGE), cov);
+        for (kind, stale, x, iy, header_w, icon) in marks {
+            use crate::Kind;
+            let x = if vertical { (w - header_w) / 2 } else { x };
+            let mark = match kind {
+                Kind::Claude if m.pixel_icon => draw_pixel_mark(icon),
+                Kind::Claude => draw_mark(icon),
+                Kind::Codex => box_filter(include_bytes!("../assets/openai.a8"), icon as usize),
+                Kind::Agy => box_filter(include_bytes!("../assets/gemini.a8"), icon as usize),
+            };
+            for y in 0..icon {
+                for xx in 0..icon {
+                    let color = match kind {
+                        Kind::Claude => CLAUDE_ORANGE,
+                        Kind::Codex => pal.value,
+                        Kind::Agy => gemini_color((xx + y) as f32 / (2 * (icon - 1).max(1)) as f32),
+                    };
+                    let cov = mark[(y * icon + xx) as usize];
+                    let (px, py) = (x + xx, iy + y);
+                    if (0..w).contains(&px) && (0..h).contains(&py) {
+                        over(&mut buf, (py * w + px) as usize, dim(stale, color), cov);
+                    }
+                }
             }
         }
 
@@ -718,4 +780,51 @@ fn draw_mark(size: i32) -> Vec<f32> {
         }
     }
     out
+}
+
+fn gemini_color(t: f32) -> Rgba {
+    let (from, to, t) = if t <= 0.55 {
+        ([76, 141, 246], [111, 123, 247], t / 0.55)
+    } else {
+        ([111, 123, 247], [165, 110, 242], (t - 0.55) / 0.45)
+    };
+    let channel = |i: usize| (from[i] as f32 * (1.0 - t) + to[i] as f32 * t) / 255.0;
+    Rgba(channel(0), channel(1), channel(2), 1.0)
+}
+
+fn box_filter(source: &[u8; 128 * 128], size: usize) -> Vec<f32> {
+    const SIDE: usize = 128;
+    // Use integer coordinates in units of 1 / size source pixels.
+    let mut output = Vec::with_capacity(size * size);
+    for y in 0..size {
+        for x in 0..size {
+            let (left, right) = (x * SIDE, (x + 1) * SIDE);
+            let (top, bottom) = (y * SIDE, (y + 1) * SIDE);
+            let mut weighted = 0;
+            for sy in top / size..bottom.div_ceil(size) {
+                let dy = bottom.min((sy + 1) * size) - top.max(sy * size);
+                for sx in left / size..right.div_ceil(size) {
+                    let dx = right.min((sx + 1) * size) - left.max(sx * size);
+                    weighted += source[sy * SIDE + sx] as usize * dx * dy;
+                }
+            }
+            output.push(weighted as f32 / (255 * SIDE * SIDE) as f32);
+        }
+    }
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn box_filter_reduces_alpha_mask() {
+        let mut source = [0; 128 * 128];
+        source[0] = 255;
+        let reduced = box_filter(&source, 16);
+        assert_eq!(reduced.len(), 16 * 16);
+        assert!(reduced.iter().all(|v| (0.0..=1.0).contains(v)));
+        assert_eq!(reduced[0], 1.0 / 64.0);
+    }
 }

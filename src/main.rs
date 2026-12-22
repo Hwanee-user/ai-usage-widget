@@ -17,7 +17,7 @@ use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APAR
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
-use windows_sys::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
+use windows_sys::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx};
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
@@ -47,7 +47,7 @@ const ID_CSWAP: usize = 9;
 const ID_AUTOSTART: usize = 3;
 const ID_EXIT: usize = 4;
 const ID_SHOW_LEFT: usize = 5;
-const ID_HIDE_ICON: usize = 6;
+const ID_LABEL_MODE_BASE: usize = 700;
 const ID_HIDE_LABELS: usize = 8;
 const ID_ON_LEFT: usize = 11;
 const ID_PIXEL_ICON: usize = 12;
@@ -72,7 +72,7 @@ const DEV: bool = cfg!(any(debug_assertions, feature = "dev"));
 const FAKE_DATA_SECS: u32 = 15;
 const AGY_MIN_SECS: u32 = 60;
 const ID_ADD_ACCOUNT: usize = 7;
-const ID_REMOVE_BASE: usize = 300; // + index into accounts
+const ID_REMOVE_BASE: usize = 300; // + index into the menu snapshot
 const ID_PER_COL_BASE: usize = 400; // + accounts per column (1 to 3)
 const DEFAULT_PER_COL: u32 = 2;
 const ID_FONT_BASE: usize = 200; // + index into FONT_SIZES
@@ -81,27 +81,27 @@ const ID_INTERVAL_BASE: usize = 100; // + index into INTERVALS
 
 /// Update interval choices (seconds, menu label).
 const INTERVALS: [(u32, &str); 7] = [
-    (30, "30 seconds"),
-    (60, "1 minute"),
-    (120, "2 minutes"),
-    (300, "5 minutes"),
-    (600, "10 minutes"),
-    (900, "15 minutes"),
-    (1800, "30 minutes"),
+    (30, "30초"),
+    (60, "1분"),
+    (120, "2분"),
+    (300, "5분"),
+    (600, "10분"),
+    (900, "15분"),
+    (1800, "30분"),
 ];
 const DEFAULT_INTERVAL: u32 = 120;
 
 /// Font size choices (pixels at 100% scaling, menu label).
 const FONT_SIZES: [(u32, &str); 6] = [
-    (12, "Smallest"),
-    (13, "Small"),
-    (14, "Default"),
-    (15, "Large"),
-    (16, "Larger"),
-    (18, "Largest"),
+    (12, "아주 작게"),
+    (13, "작게"),
+    (14, "보통"),
+    (15, "크게"),
+    (16, "더 크게"),
+    (18, "아주 크게"),
 ];
 /// Icon size choices (pixels at 100% scaling, menu label).
-const ICON_SIZES: [(u32, &str); 4] = [(14, "Small"), (18, "Default"), (22, "Large"), (26, "Largest")];
+const ICON_SIZES: [(u32, &str); 4] = [(14, "작게"), (18, "보통"), (22, "크게"), (26, "아주 크게")];
 const DEFAULT_ICON_SIZE: u32 = 18;
 use render::DEFAULT_FONT_SIZE;
 
@@ -118,11 +118,11 @@ struct RenderKey {
     dark: bool,
     hover: bool,
     /// Per account: rounded 5-hour %, weekly %, Fable %, stale.
-    rows: Vec<(Option<i64>, Option<i64>, Option<i64>, bool, Option<u32>)>,
+    rows: Vec<(Kind, Option<i64>, Option<i64>, Option<i64>, bool, Option<u32>)>,
     show_left: bool,
     font_size: u32,
     icon_size: u32,
-    hide_icon: bool,
+    label_mode: u32,
     pixel_icon: bool,
     rings: bool,
     ring_text: bool,
@@ -198,12 +198,11 @@ impl Account {
     }
 
     fn display_usage(&self, mut usage: api::Usage) -> api::Usage {
-        if self.kind == Kind::Codex {
-            let now = now();
-            for limit in [&mut usage.five_hour, &mut usage.weekly].into_iter().flatten() {
-                if limit.resets_at.is_some_and(|t| t <= now) {
-                    limit.percent = 0.0;
-                }
+        let now = now();
+        for limit in [&mut usage.five_hour, &mut usage.weekly, &mut usage.fable].into_iter().flatten() {
+            if limit.resets_at.is_some_and(|t| t <= now) {
+                limit.percent = 0.0;
+                limit.resets_at = None;
             }
         }
         usage
@@ -230,7 +229,7 @@ struct State {
     font_size: u32,
     icon_size: u32,
     /// Leave out the Claude mark.
-    hide_icon: bool,
+    label_mode: u32,
     /// Leave out the `5h` / `W` labels.
     hide_labels: bool,
     hide_percent: bool,
@@ -246,7 +245,7 @@ struct State {
     ring_margin: u32,
     /// Roll the digits when a number changes.
     roll: bool,
-    /// Limits turned off in "Show/hide limits". The 5-hour and Fable groups
+    /// Limits turned off in "표시할 한도". The 5-hour and Fable groups
     /// also hide on their own for plans without them.
     hide_five: bool,
     hide_week: bool,
@@ -273,7 +272,7 @@ thread_local! {
         taskbar_created_msg: 0, accounts: Vec::new(), next_id: 0,
         hover: false, dark: false, rendered: None, pos: (0, 0, 0, 0),
         interval: DEFAULT_INTERVAL, show_left: false,
-        font_size: DEFAULT_FONT_SIZE, icon_size: DEFAULT_ICON_SIZE, hide_icon: false, hide_labels: false, hide_percent: false, on_left: false, pixel_icon: false, rings: false, ring_text: false, ring_color_only: false, ring_space: false, ring_margin: DEFAULT_RING_MARGIN, roll: false, hide_five: false, hide_week: false, hide_fable: false, rows_per_col: DEFAULT_PER_COL,
+        font_size: DEFAULT_FONT_SIZE, icon_size: DEFAULT_ICON_SIZE, label_mode: 1, hide_labels: false, hide_percent: false, on_left: false, pixel_icon: false, rings: false, ring_text: false, ring_color_only: false, ring_space: false, ring_margin: DEFAULT_RING_MARGIN, roll: false, hide_five: false, hide_week: false, hide_fable: false, rows_per_col: DEFAULT_PER_COL,
         fake_data: false, menu_tip: null_mut(),
         cswap: None, cswap_running: false, agy_path: None, agy_group: None, agy_groups: Vec::new(),
     });
@@ -324,7 +323,7 @@ fn main() {
         // Hidden top-level window: owns timers and receives broadcasts
         // (TaskbarCreated, theme changes) that a taskbar child would not.
         let ctl = CreateWindowExW(
-            WS_EX_TOOLWINDOW, w!("AiUsageRsCtl"), w!("AI Usage Widget"), WS_POPUP,
+            WS_EX_TOOLWINDOW, w!("AiUsageRsCtl"), w!("AI 사용량"), WS_POPUP,
             0, 0, 0, 0, null_mut(), null_mut(), hinst, null(),
         );
         let msg = RegisterWindowMessageW(w!("TaskbarCreated"));
@@ -342,7 +341,11 @@ fn main() {
             s.font_size = read_setting("FontSize")
                 .filter(|v| FONT_SIZES.iter().any(|(f, _)| f == v))
                 .unwrap_or(DEFAULT_FONT_SIZE);
-            s.hide_icon = read_setting("HideIcon") == Some(1);
+            s.label_mode = match read_setting("LabelMode") {
+                Some(mode @ 0..=2) => mode,
+                None if read_setting("HideIcon") == Some(1) => 0,
+                _ => 1,
+            };
             s.hide_labels = read_setting("HideLabels") == Some(1);
             s.hide_percent = read_setting("HidePercent") == Some(1);
             s.on_left = read_setting("OnLeft") == Some(1);
@@ -532,7 +535,7 @@ fn ensure_widget() {
             }
             widget = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                w!("AiUsageRsWidget"), w!("AI Usage Widget"),
+                w!("AiUsageRsWidget"), w!("AI 사용량"),
                 WS_CHILD | WS_CLIPSIBLINGS,
                 0, 0, 1, 1, taskbar, null_mut(), GetModuleHandleW(null()), null(),
             );
@@ -574,6 +577,12 @@ fn ensure_widget() {
                 .map(|a| {
                     let u = a.display_usage(a.usage.unwrap_or_default());
                     render::Row {
+                        kind: a.kind,
+                        label: match a.kind {
+                            Kind::Claude => "Claude",
+                            Kind::Codex => "Codex",
+                            Kind::Agy => "agy",
+                        }.into(),
                         five: u.five_hour.map(|l| l.percent),
                         week: u.weekly.map(|l| l.percent),
                         fable: u.fable.map(|l| l.percent),
@@ -601,13 +610,13 @@ fn ensure_widget() {
                     .iter()
                     .map(|r| {
                         let pct = |v: Option<f64>| v.map(|p| p.round() as i64);
-                        (pct(r.five), pct(r.week), pct(r.fable), r.stale, r.roll.map(|(_, t)| (t * 1000.0) as u32))
+                        (r.kind, pct(r.five), pct(r.week), pct(r.fable), r.stale, r.roll.map(|(_, t)| (t * 1000.0) as u32))
                     })
                     .collect(),
                 show_left: s.show_left,
                 font_size: s.font_size,
                 icon_size: s.icon_size,
-                hide_icon: s.hide_icon,
+                label_mode: s.label_mode,
                 pixel_icon: s.pixel_icon,
                 rings: s.rings,
                 ring_text: s.ring_text,
@@ -628,7 +637,7 @@ fn ensure_widget() {
                 show_left: s.show_left,
                 font_size: s.font_size,
                 icon_size: s.icon_size,
-                hide_icon: s.hide_icon,
+                label_mode: s.label_mode,
                 pixel_icon: s.pixel_icon,
                 rings: s.rings,
                 ring_text: s.ring_text,
@@ -719,7 +728,7 @@ unsafe fn create_tooltip(widget: HWND) -> HWND {
         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
         widget, null_mut(), GetModuleHandleW(null()), null(),
     );
-    let mut text = wide("Claude usage");
+    let mut text = wide("AI 사용량");
     let ti = tool_info(widget, text.as_mut_ptr());
     SendMessageW(tip, TTM_ADDTOOLW, 0, &ti as *const _ as LPARAM);
     SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 600);
@@ -749,7 +758,7 @@ fn update_tooltip() {
 }
 
 fn tooltip_text(s: &State) -> String {
-    let mut out = String::from("AI usage");
+    let mut out = String::from("AI 사용량");
     let count = s.accounts.iter().filter(|a| a.visible).count();
     let multi = count > 1;
     let indent = if multi { "  " } else { "" };
@@ -758,10 +767,10 @@ fn tooltip_text(s: &State) -> String {
             None => format!("\n{indent}{name}: –"),
             Some(l) => {
                 let used = l.percent.round().clamp(0.0, 100.0) as i64;
-                let mut t = format!("\n{indent}{name}: {used}% used, {}% left", 100 - used);
-                if let Some(at) = l.resets_at {
+                let mut t = format!("\n{indent}{name}: {used}% 사용 · {}% 남음", 100 - used);
+                if let Some(at) = l.resets_at.filter(|&at| at > now()) {
                     t += &format!(
-                        " · resets in {} ({})",
+                        " · 리셋 {} 뒤 ({})",
                         countdown(at - now()),
                         local_time(at, with_day)
                     );
@@ -773,28 +782,30 @@ fn tooltip_text(s: &State) -> String {
     for (i, a) in s.accounts.iter().filter(|a| a.visible).enumerate() {
         if multi {
             // Say where the account sits: columns top to bottom, then left to right.
-            let per = s.rows_per_col as usize;
+            let per = if s.rendered.as_ref().is_some_and(|key| key.vertical) {
+                count
+            } else {
+                s.rows_per_col as usize
+            };
             out += &format!("\n\n{}. {}", i + 1, a.account_label());
-            if count > per {
-                out += &format!(" (column {}, row {})", i / per + 1, i % per + 1);
-            }
+            out += &format!(" ({}열 {}행)", i / per + 1, i % per + 1);
         }
         let u = a.display_usage(a.usage.unwrap_or_default());
         if a.usage.is_some() {
             if u.has_five_hour {
-                out += &line("5-hour", u.five_hour, false);
+                out += &line("5시간", u.five_hour, false);
             }
-            out += &line("Weekly", u.weekly, true);
+            out += &line("주간", u.weekly, true);
             if u.fable.is_some() {
-                out += &line("Fable (weekly)", u.fable, true);
+                out += &line("Fable(주간)", u.fable, true);
             }
         }
         if a.kind == Kind::Codex {
             if let Some(t) = a.as_of {
-                out += &format!("\n{indent}As of {}", local_time(t, true));
+                out += &format!("\n{indent}기준 {}", local_time(t, true));
             }
         } else if let Some(t) = a.last_ok {
-            out += &format!("\n{indent}Updated {}", local_time(t, false));
+            out += &format!("\n{indent}갱신 {}", local_time(t, false));
         }
         for detail in &a.details {
             out += &format!("\n  {detail}");
@@ -802,7 +813,7 @@ fn tooltip_text(s: &State) -> String {
         if let Some(e) = &a.error {
             out += &format!("\n{indent}⚠ {e}");
         } else if a.usage.is_none() {
-            out += &format!("\n{indent}Loading…");
+            out += &format!("\n{indent}불러오는 중…");
         }
     }
     out
@@ -812,11 +823,11 @@ fn countdown(secs: i64) -> String {
     let m = (secs.max(0) + 59) / 60;
     let (d, h, mm) = (m / 1440, (m % 1440) / 60, m % 60);
     if d > 0 {
-        format!("{d}d {h}h")
+        format!("{d}일 {h}시간")
     } else if h > 0 {
-        format!("{h}h {mm}m")
+        format!("{h}시간 {mm}분")
     } else {
-        format!("{mm}m")
+        format!("{mm}분")
     }
 }
 
@@ -831,12 +842,12 @@ fn local_time(unix: i64, with_day: bool) -> String {
         let mut buf = [0u16; 64];
         let mut out = String::new();
         if with_day {
-            let n = GetDateFormatEx(null(), 0, &local, w!("ddd"), buf.as_mut_ptr(), 64, null());
+            let n = GetDateFormatEx(w!("ko-KR"), 0, &local, w!("ddd"), buf.as_mut_ptr(), 64, null());
             if n > 1 {
                 out = String::from_utf16_lossy(&buf[..n as usize - 1]) + " ";
             }
         }
-        let n = GetTimeFormatEx(null(), TIME_NOSECONDS, &local, null(), buf.as_mut_ptr(), 64);
+        let n = GetTimeFormatEx(w!("ko-KR"), 0, &local, w!("tt h:mm"), buf.as_mut_ptr(), 64);
         if n > 1 {
             out += &String::from_utf16_lossy(&buf[..n as usize - 1]);
         }
@@ -946,15 +957,14 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 
 unsafe fn message(text: &str, flags: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     let ctl = with(|s| s.ctl);
-    MessageBoxW(ctl, wide(text).as_ptr(), w!("AI Usage Widget"), flags | MB_SETFOREGROUND)
+    MessageBoxW(ctl, wide(text).as_ptr(), w!("AI 사용량"), flags | MB_SETFOREGROUND)
 }
 
 /// Asks for a folder with the standard Windows folder picker.
 unsafe fn pick_folder() -> Option<PathBuf> {
     let ctl = with(|s| s.ctl);
     let title = wide(
-        "Select the account's Claude Code folder (the one CLAUDE_CONFIG_DIR points to, \
-         e.g. .claude-work), or the user folder that contains .claude.",
+        "Claude Code 설정 폴더(CLAUDE_CONFIG_DIR, 예: .claude-work) 또는 .claude가 들어 있는 사용자 폴더를 선택하세요.",
     );
     let bi = BROWSEINFOW {
         hwndOwner: ctl,
@@ -985,8 +995,7 @@ unsafe fn add_account() {
         picked.join(".claude")
     } else {
         let text = format!(
-            "No Claude Code login found in\n{}\n\nAdd it anyway? It will show up once you sign in \
-             to Claude Code with this folder.",
+            "{}\n폴더에 Claude Code 로그인이 없습니다.\n\n계정을 추가할까요? 이 폴더로 Claude Code에 로그인하면 사용량이 표시됩니다.",
             picked.display()
         );
         if message(&text, MB_YESNO | MB_ICONWARNING) != IDYES {
@@ -995,7 +1004,7 @@ unsafe fn add_account() {
         picked
     };
     if with(|s| s.accounts.iter().any(|a| a.kind == Kind::Claude && same_dir(&a.dir, &dir))) {
-        message("This account is already in the widget.", MB_OK | MB_ICONINFORMATION);
+        message("이미 위젯에 추가된 계정입니다.", MB_OK | MB_ICONINFORMATION);
         return;
     }
     let id = with(|s| {
@@ -1011,16 +1020,20 @@ unsafe fn add_account() {
     start_fetch(id);
 }
 
-unsafe fn remove_account(index: usize) {
-    let Some(label) = with(|s| s.accounts.get(index).map(|a| a.label.clone())) else { return };
-    let text = format!("Remove {label} from the widget?\n\nThis doesn't sign it out of Claude Code.");
+unsafe fn remove_account(id: u32) {
+    let Some(label) = with(|s| s.accounts.iter().find(|a| a.id == id && a.kind == Kind::Claude).map(|a| a.label.clone())) else { return };
+    let text = format!("위젯에서 {label} 계정을 삭제할까요?\n\nClaude Code 로그인은 유지됩니다.");
     if message(&text, MB_YESNO | MB_ICONQUESTION) != IDYES {
         return;
     }
-    let (ctl, id) = with(|s| {
-        let a = s.accounts.remove(index);
-        (s.ctl, a.id)
-    });
+    let Some(ctl) = with(|s| {
+        let index = s.accounts.iter().position(|a| a.id == id && a.kind == Kind::Claude)?;
+        if s.accounts.iter().filter(|a| a.kind == Kind::Claude).count() <= 1 {
+            return None;
+        }
+        s.accounts.remove(index);
+        Some(s.ctl)
+    }) else { return };
     KillTimer(ctl, T_FETCH_BASE + id as usize);
     save_accounts();
     ensure_widget();
@@ -1035,7 +1048,7 @@ fn autostart_enabled() -> bool {
     }
 }
 
-/// The command line "Start with Windows" runs, if it's on.
+/// The command line "Windows 시작 시 실행" runs, if it's on.
 fn autostart_command() -> Option<String> {
     let mut size = 0u32;
     unsafe {
@@ -1056,7 +1069,7 @@ fn autostart_command() -> Option<String> {
     }
 }
 
-/// If "Start with Windows" is on but points at another exe (an older copy
+/// If "Windows 시작 시 실행" is on but points at another exe (an older copy
 /// downloaded to a different name or folder), points it at this one, so a
 /// reboot doesn't bring the old version back. Dev builds leave it alone so
 /// testing doesn't take over the installed copy's autostart.
@@ -1129,7 +1142,7 @@ fn cswap_switch(exe: &Path) -> Result<(), String> {
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|e| format!("Could not start cswap: {e}"))?;
+        .map_err(|e| format!("cswap을 시작할 수 없습니다: {e}"))?;
     // Read the pipes on their own threads so a chatty cswap can't block on a full pipe.
     let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
         std::thread::spawn(move || {
@@ -1151,7 +1164,7 @@ fn cswap_switch(exe: &Path) -> Result<(), String> {
             }
             _ => {
                 let _ = child.kill();
-                return Err(format!("cswap didn't finish within {TIMEOUT_SECS} seconds."));
+                return Err(format!("cswap이 {TIMEOUT_SECS}초 안에 끝나지 않았습니다."));
             }
         }
     };
@@ -1163,7 +1176,7 @@ fn cswap_switch(exe: &Path) -> Result<(), String> {
             return Err(m.to_string());
         }
         if v["switched"] == serde_json::Value::Bool(false) {
-            let reason = v["reason"].as_str().unwrap_or("cswap didn't switch accounts.");
+            let reason = v["reason"].as_str().unwrap_or("cswap이 계정을 전환하지 못했습니다.");
             return Err(reason.to_string());
         }
     }
@@ -1171,7 +1184,7 @@ fn cswap_switch(exe: &Path) -> Result<(), String> {
         Ok(())
     } else {
         let detail = [stderr.trim(), stdout.trim()].into_iter().find(|t| !t.is_empty());
-        Err(detail.unwrap_or("cswap failed.").chars().take(500).collect())
+        Err(detail.unwrap_or("cswap 실행에 실패했습니다.").chars().take(500).collect())
     }
 }
 
@@ -1189,7 +1202,7 @@ fn on_cswap_done(r: Result<(), String>) {
         // The live login changed: show the new account's numbers now.
         Ok(()) => start_fetch_all(),
         Err(e) => unsafe {
-            message(&format!("Switching accounts with claude-swap failed:
+            message(&format!("Claude 계정 전환에 실패했습니다.
 
 {e}"), MB_OK | MB_ICONWARNING);
         },
@@ -1318,49 +1331,54 @@ unsafe fn show_menu() {
     for (i, (_, label)) in INTERVALS.iter().enumerate() {
         AppendMenuW(sub, tick(ID_INTERVAL_BASE + i), ID_INTERVAL_BASE + i, wide(label).as_ptr());
     }
-    AppendMenuW(menu, MF_POPUP, sub as usize, w!("Update every"));
-    AppendMenuW(menu, tick(ID_SHOW_LEFT), ID_SHOW_LEFT, w!("Show remaining instead of used"));
+    AppendMenuW(menu, MF_POPUP, sub as usize, w!("새로고침 간격"));
+    AppendMenuW(menu, tick(ID_SHOW_LEFT), ID_SHOW_LEFT, w!("남은 양으로 보기"));
     let custom = CreatePopupMenu();
     let fonts = CreatePopupMenu();
     for (i, (_, label)) in FONT_SIZES.iter().enumerate() {
         AppendMenuW(fonts, tick(ID_FONT_BASE + i), ID_FONT_BASE + i, wide(label).as_ptr());
     }
-    AppendMenuW(custom, MF_POPUP, fonts as usize, w!("Font size"));
+    AppendMenuW(custom, MF_POPUP, fonts as usize, w!("글자 크기"));
     let icon = CreatePopupMenu();
-    AppendMenuW(icon, tick(ID_HIDE_ICON), ID_HIDE_ICON, w!("Hide icon"));
-    AppendMenuW(icon, tick(ID_CLAUDE_ICON), ID_CLAUDE_ICON, w!("Show Claude icon"));
-    AppendMenuW(icon, tick(ID_PIXEL_ICON), ID_PIXEL_ICON, w!("Show pixel Claude icon"));
+    let label_modes = CreatePopupMenu();
+    for (i, label) in ["이름", "아이콘", "아이콘+이름"].iter().enumerate() {
+        AppendMenuW(label_modes, MF_STRING, ID_LABEL_MODE_BASE + i, wide(label).as_ptr());
+    }
+    refresh_menu(label_modes);
+    AppendMenuW(custom, MF_POPUP, label_modes as usize, w!("라벨 표시"));
+    AppendMenuW(icon, tick(ID_CLAUDE_ICON), ID_CLAUDE_ICON, w!("기본 Claude 아이콘"));
+    AppendMenuW(icon, tick(ID_PIXEL_ICON), ID_PIXEL_ICON, w!("픽셀 Claude 아이콘"));
     AppendMenuW(icon, MF_SEPARATOR, 0, null());
     let sizes = CreatePopupMenu();
     for (i, (_, label)) in ICON_SIZES.iter().enumerate() {
         AppendMenuW(sizes, tick(ID_ICON_SIZE_BASE + i), ID_ICON_SIZE_BASE + i, wide(label).as_ptr());
     }
-    AppendMenuW(icon, MF_POPUP, sizes as usize, w!("Icon size"));
-    AppendMenuW(custom, MF_POPUP, icon as usize, w!("Icon"));
+    AppendMenuW(icon, MF_POPUP, sizes as usize, w!("아이콘 크기"));
+    AppendMenuW(custom, MF_POPUP, icon as usize, w!("아이콘"));
     let rings = CreatePopupMenu();
-    AppendMenuW(rings, tick(ID_RINGS), ID_RINGS, w!("Show usage rings"));
+    AppendMenuW(rings, tick(ID_RINGS), ID_RINGS, w!("사용량 링 표시"));
     AppendMenuW(rings, MF_SEPARATOR, 0, null());
-    AppendMenuW(rings, tick(ID_RING_TEXT), ID_RING_TEXT, w!("Numbers inside the rings"));
-    AppendMenuW(rings, tick(ID_RING_COLOR_ONLY), ID_RING_COLOR_ONLY, w!("Warning colors on the rings only"));
-    AppendMenuW(rings, tick(ID_RING_SPACE), ID_RING_SPACE, w!("Space around the rings (small taskbars)"));
+    AppendMenuW(rings, tick(ID_RING_TEXT), ID_RING_TEXT, w!("링 안에 숫자 표시"));
+    AppendMenuW(rings, tick(ID_RING_COLOR_ONLY), ID_RING_COLOR_ONLY, w!("링에만 경고 색상 표시"));
+    AppendMenuW(rings, tick(ID_RING_SPACE), ID_RING_SPACE, w!("링 주위 여백 (작은 작업 표시줄)"));
     let margins = CreatePopupMenu();
     for (i, px) in RING_MARGINS.iter().enumerate() {
-        let text = wide(&format!("{px} px"));
+        let text = wide(&format!("{px}픽셀"));
         AppendMenuW(margins, tick(ID_RING_MARGIN_BASE + i), ID_RING_MARGIN_BASE + i, text.as_ptr());
     }
-    AppendMenuW(rings, MF_POPUP, margins as usize, w!("Number margin"));
-    AppendMenuW(custom, MF_POPUP, rings as usize, w!("Usage rings"));
-    AppendMenuW(custom, tick(ID_ROLL), ID_ROLL, w!("Roll numbers when they change"));
-    AppendMenuW(custom, tick(ID_HIDE_LABELS), ID_HIDE_LABELS, w!("Hide labels"));
-    AppendMenuW(custom, tick(ID_HIDE_PERCENT), ID_HIDE_PERCENT, w!("Hide % symbol"));
+    AppendMenuW(rings, MF_POPUP, margins as usize, w!("숫자 여백"));
+    AppendMenuW(custom, MF_POPUP, rings as usize, w!("사용량 링"));
+    AppendMenuW(custom, tick(ID_ROLL), ID_ROLL, w!("숫자 변경 시 굴림 효과"));
+    AppendMenuW(custom, tick(ID_HIDE_LABELS), ID_HIDE_LABELS, w!("한도 이름 숨기기"));
+    AppendMenuW(custom, tick(ID_HIDE_PERCENT), ID_HIDE_PERCENT, w!("% 기호 숨기기"));
     let limits = CreatePopupMenu();
-    AppendMenuW(limits, tick(ID_HIDE_FIVE), ID_HIDE_FIVE, w!("5-hour"));
-    AppendMenuW(limits, tick(ID_HIDE_WEEK), ID_HIDE_WEEK, w!("Weekly"));
-    AppendMenuW(limits, tick(ID_HIDE_FABLE), ID_HIDE_FABLE, w!("Fable (weekly)"));
-    AppendMenuW(custom, MF_POPUP, limits as usize, w!("Show/hide limits"));
+    AppendMenuW(limits, tick(ID_HIDE_FIVE), ID_HIDE_FIVE, w!("5시간"));
+    AppendMenuW(limits, tick(ID_HIDE_WEEK), ID_HIDE_WEEK, w!("주간"));
+    AppendMenuW(limits, tick(ID_HIDE_FABLE), ID_HIDE_FABLE, w!("Fable(주간)"));
+    AppendMenuW(custom, MF_POPUP, limits as usize, w!("표시할 한도"));
     // On a vertical taskbar the same setting moves the widget to the top.
     let vertical = with(|s| s.rendered.as_ref().is_some_and(|k| k.vertical));
-    let side = if vertical { w!("Show on the top side") } else { w!("Show on the left side") };
+    let side = if vertical { w!("위쪽에 표시") } else { w!("왼쪽에 표시") };
     AppendMenuW(custom, tick(ID_ON_LEFT), ID_ON_LEFT, side);
     // Only matters with more than one account.
     let n_accounts = with(|s| s.accounts.iter().filter(|a| a.visible).count());
@@ -1370,60 +1388,65 @@ unsafe fn show_menu() {
         AppendMenuW(per, tick(ID_PER_COL_BASE + n), ID_PER_COL_BASE + n, text.as_ptr());
     }
     let per_flags = if n_accounts > 1 { MF_POPUP } else { MF_POPUP | MF_GRAYED };
-    AppendMenuW(custom, per_flags, per as usize, w!("Accounts per column"));
-    AppendMenuW(menu, MF_POPUP, custom as usize, w!("Customize"));
+    AppendMenuW(custom, per_flags, per as usize, w!("열당 줄 수"));
+    AppendMenuW(menu, MF_POPUP, custom as usize, w!("모양"));
     let accounts = CreatePopupMenu();
-    AppendMenuW(accounts, MF_STRING, ID_ADD_ACCOUNT, w!("Add account…"));
-    let labels = with(|s| s.accounts.iter().filter(|a| a.kind == Kind::Claude).map(|a| a.label.clone()).collect::<Vec<_>>());
+    AppendMenuW(accounts, MF_STRING, ID_ADD_ACCOUNT, w!("계정 추가…"));
+    let labels = with(|s| s.accounts.iter().filter(|a| a.kind == Kind::Claude).map(|a| (a.id, a.label.clone())).collect::<Vec<_>>());
     if !labels.is_empty() {
         AppendMenuW(accounts, MF_SEPARATOR, 0, null());
     }
     // Keep at least one account.
     let removable = if labels.len() > 1 { MF_STRING } else { MF_STRING | MF_GRAYED };
-    for (i, label) in labels.iter().enumerate() {
-        let text = wide(&format!("Remove {}", label.replace('&', "&&")));
+    for (i, (_, label)) in labels.iter().enumerate() {
+        let text = wide(&format!("{} 삭제", label.replace('&', "&&")));
         AppendMenuW(accounts, removable, ID_REMOVE_BASE + i, text.as_ptr());
     }
-    AppendMenuW(menu, MF_POPUP, accounts as usize, w!("Accounts"));
-    AppendMenuW(menu, tick(ID_SHOW_CODEX), ID_SHOW_CODEX, w!("Show Codex"));
-    AppendMenuW(menu, tick(ID_SHOW_AGY), ID_SHOW_AGY, w!("Show agy"));
+    AppendMenuW(menu, MF_POPUP, accounts as usize, w!("Claude 계정"));
+    AppendMenuW(menu, tick(ID_SHOW_CODEX), ID_SHOW_CODEX, w!("Codex 표시"));
+    AppendMenuW(menu, tick(ID_SHOW_AGY), ID_SHOW_AGY, w!("agy 표시"));
     let (groups, selected) = with(|s| {
         let selected = s.accounts.iter().find(|a| a.kind == Kind::Agy).and_then(|a| a.group.clone());
         (s.agy_groups.clone(), selected)
     });
     let group_menu = CreatePopupMenu();
     for (i, group) in groups.iter().enumerate() {
-        let text = wide(&group.replace('&', "&&"));
+        let label = match group.as_str() {
+            "Gemini Models" => "Gemini 모델",
+            "Claude and GPT models" => "Claude 및 GPT 모델",
+            _ => group,
+        };
+        let text = wide(&label.replace('&', "&&"));
         AppendMenuW(group_menu, MF_STRING, ID_AGY_GROUP_BASE + i, text.as_ptr());
     }
     if let Some(i) = groups.iter().position(|g| Some(g) == selected.as_ref()) {
         CheckMenuRadioItem(group_menu, 0, groups.len() as u32 - 1, i as u32, MF_BYPOSITION);
     }
     let group_flags = if groups.is_empty() { MF_POPUP | MF_GRAYED } else { MF_POPUP };
-    AppendMenuW(menu, group_flags, group_menu as usize, w!("agy group"));
-    AppendMenuW(menu, tick(ID_AUTOSTART), ID_AUTOSTART, w!("Start with Windows"));
+    AppendMenuW(menu, group_flags, group_menu as usize, w!("agy 그룹"));
+    AppendMenuW(menu, tick(ID_AUTOSTART), ID_AUTOSTART, w!("Windows 시작 시 실행"));
     if DEV {
-        AppendMenuW(menu, tick(ID_FAKE_DATA), ID_FAKE_DATA, w!("Use fake data (dev only)"));
+        AppendMenuW(menu, tick(ID_FAKE_DATA), ID_FAKE_DATA, w!("가상 데이터 사용 (개발용)"));
         set_menu_dot(menu, ID_FAKE_DATA, setting_checked(ID_FAKE_DATA) == Some(true));
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, MF_STRING, ID_REFRESH, w!("Refresh now"));
+    AppendMenuW(menu, MF_STRING, ID_REFRESH, w!("지금 새로고침"));
     let pages = CreatePopupMenu();
     AppendMenuW(pages, MF_STRING, ID_OPEN, w!("Claude"));
     AppendMenuW(pages, MF_STRING, ID_OPEN_CODEX, w!("Codex"));
-    AppendMenuW(menu, MF_POPUP, pages as usize, w!("Open usage page"));
+    AppendMenuW(menu, MF_POPUP, pages as usize, w!("사용량 페이지 열기"));
     // Only when claude-swap was installed at launch.
     let (cswap, running) = with(|s| (s.cswap.clone(), s.cswap_running));
     if cswap.is_some() {
         let (flags, text) = if running {
-            (MF_STRING | MF_GRAYED, w!("Switching account…"))
+            (MF_STRING | MF_GRAYED, w!("계정 전환 중…"))
         } else {
-            (MF_STRING, w!("Switch to next account (cswap)"))
+            (MF_STRING, w!("다음 Claude 계정으로 전환"))
         };
         AppendMenuW(menu, flags, ID_CSWAP, text);
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit"));
+    AppendMenuW(menu, MF_STRING, ID_EXIT, w!("끝내기"));
     refresh_menu(menu);
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
@@ -1442,10 +1465,18 @@ unsafe fn show_menu() {
         return;
     }
     match cmd as usize {
-        ID_REFRESH => start_fetch_all(),
+        ID_REFRESH => {
+            with(|s| {
+                if let Some(a) = s.accounts.iter_mut().find(|a| a.kind == Kind::Agy && a.visible) {
+                    a.last_started = None;
+                    a.refetch |= a.fetching;
+                }
+            });
+            start_fetch_all();
+        }
         ID_ADD_ACCOUNT => add_account(),
         id if (ID_REMOVE_BASE..ID_REMOVE_BASE + labels.len()).contains(&id) => {
-            remove_account(id - ID_REMOVE_BASE);
+            remove_account(labels[id - ID_REMOVE_BASE].0);
         }
         ID_OPEN => open_usage_page(),
         ID_OPEN_CODEX => open_url("https://chatgpt.com/codex/settings/usage"),
@@ -1517,9 +1548,11 @@ fn setting_checked(id: usize) -> Option<bool> {
             ID_HIDE_FIVE => !s.hide_five,
             ID_HIDE_WEEK => !s.hide_week,
             ID_HIDE_FABLE => !s.hide_fable,
-            ID_HIDE_ICON => s.hide_icon,
-            ID_CLAUDE_ICON => !s.hide_icon && !s.pixel_icon,
-            ID_PIXEL_ICON => !s.hide_icon && s.pixel_icon,
+            ID_CLAUDE_ICON => !s.pixel_icon,
+            ID_PIXEL_ICON => s.pixel_icon,
+            id if (ID_LABEL_MODE_BASE..ID_LABEL_MODE_BASE + 3).contains(&id) => {
+                s.label_mode as usize == id - ID_LABEL_MODE_BASE
+            }
             id if (ID_PER_COL_BASE + 1..=ID_PER_COL_BASE + render::MAX_ROWS_PER_COLUMN).contains(&id) => {
                 s.rows_per_col as usize == id - ID_PER_COL_BASE
             }
@@ -1664,19 +1697,16 @@ fn apply_setting(id: usize) -> bool {
             write_setting("HidePercent", on as u32);
             ensure_widget();
         }
-        id @ (ID_HIDE_ICON | ID_CLAUDE_ICON | ID_PIXEL_ICON) => {
-            let (hide, pixel) = (id == ID_HIDE_ICON, id == ID_PIXEL_ICON);
-            with(|s| {
-                s.hide_icon = hide;
-                // Hiding keeps the chosen mark for when it is shown again.
-                if !hide {
-                    s.pixel_icon = pixel;
-                }
-            });
-            write_setting("HideIcon", hide as u32);
-            if !hide {
-                write_setting("PixelIcon", pixel as u32);
-            }
+        id if (ID_LABEL_MODE_BASE..ID_LABEL_MODE_BASE + 3).contains(&id) => {
+            let mode = (id - ID_LABEL_MODE_BASE) as u32;
+            with(|s| s.label_mode = mode);
+            write_setting("LabelMode", mode);
+            ensure_widget();
+        }
+        ID_CLAUDE_ICON | ID_PIXEL_ICON => {
+            let pixel = id == ID_PIXEL_ICON;
+            with(|s| s.pixel_icon = pixel);
+            write_setting("PixelIcon", pixel as u32);
             ensure_widget();
         }
         id if (ID_PER_COL_BASE + 1..=ID_PER_COL_BASE + render::MAX_ROWS_PER_COLUMN).contains(&id) => {
@@ -1721,6 +1751,11 @@ unsafe fn refresh_menu(menu: HMENU) {
             continue;
         }
         let id = GetMenuItemID(menu, i) as usize;
+        if (ID_LABEL_MODE_BASE..ID_LABEL_MODE_BASE + 3).contains(&id) {
+            let selected = ID_LABEL_MODE_BASE as u32 + with(|s| s.label_mode);
+            CheckMenuRadioItem(menu, ID_LABEL_MODE_BASE as u32, ID_LABEL_MODE_BASE as u32 + 2, selected, MF_BYCOMMAND);
+            continue;
+        }
         if let Some(on) = setting_checked(id) {
             CheckMenuItem(menu, i as u32, MF_BYPOSITION | if on { MF_CHECKED } else { MF_UNCHECKED });
             if id == ID_FAKE_DATA {
@@ -1831,7 +1866,7 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let id = (wp & 0xFFFF) as usize;
             let flags = ((wp >> 16) & 0xFFFF) as u32;
             if id == ID_FAKE_DATA && flags & MF_POPUP == 0 && flags != 0xFFFF {
-                show_menu_tip(lp as HMENU, "Prevents rate limits in dev");
+                show_menu_tip(lp as HMENU, "개발 중 요청 한도 초과를 방지합니다");
             } else {
                 hide_menu_tip();
             }

@@ -48,7 +48,7 @@ pub(crate) fn codex() -> Result<Reading, FetchError> {
     }
     files.sort_unstable_by(|a, b| b.cmp(a));
     files.iter().take(5).find_map(|(_, path)| read_tail(path).ok().flatten())
-        .ok_or_else(|| FetchError::Other("No Codex usage found in recent session logs".into()))
+        .ok_or_else(|| FetchError::Other("codex 사용 기록이 없습니다".into()))
 }
 
 fn read_tail(path: &Path) -> std::io::Result<Option<Reading>> {
@@ -90,12 +90,12 @@ fn parse_codex_tail(bytes: &[u8], clipped: bool) -> Option<Reading> {
             }
         }
         if let Some(credits) = limits.get("credits").filter(|v| v.is_object()) {
-            let has = if credits["has_credits"].as_bool() == Some(true) { "yes" } else { "no" };
+            let has = if credits["has_credits"].as_bool() == Some(true) { "있음" } else { "없음" };
             let balance = &credits["balance"];
             let balance = balance.as_str().map(str::to_owned).unwrap_or_else(|| balance.to_string());
-            reading.details.push(format!("Credits: {has}, balance {balance}"));
+            reading.details.push(format!("크레딧: {has}, 잔액 {balance}"));
         }
-        reading.details.push("As of codex's last use (local log, not live)".into());
+        reading.details.push("codex 마지막 사용 시점 기준(로컬 기록, 실시간 아님)".into());
         Some(reading)
     })
 }
@@ -108,11 +108,11 @@ pub(crate) fn agy(path: Option<&Path>, group: Option<&str>) -> Result<Reading, F
             std::env::split_paths(&std::env::var_os("PATH")?)
                 .find_map(|p| fs::canonicalize(p.join("agy.exe")).ok().filter(|p| p.is_file()))
         })
-        .ok_or_else(|| FetchError::Other("agy not found".into()))?;
+        .ok_or_else(|| FetchError::Other("agy를 찾을 수 없습니다".into()))?;
     let work = PathBuf::from(std::env::var_os("LOCALAPPDATA")
-        .ok_or_else(|| FetchError::Other("LOCALAPPDATA is unavailable".into()))?)
+        .ok_or_else(|| FetchError::Other("LOCALAPPDATA를 확인할 수 없습니다".into()))?)
         .join("AiUsageWidgetRs\\agy-empty");
-    let io_error = |e: std::io::Error| FetchError::Other(format!("agy: {e}"));
+    let io_error = |e: std::io::Error| FetchError::Other(format!("agy 오류: {e}"));
     fs::create_dir_all(&work).map_err(io_error)?;
     let mut child = Command::new(exe)
         .args(["usage", "--json"])
@@ -133,7 +133,7 @@ pub(crate) fn agy(path: Option<&Path>, group: Option<&str>) -> Result<Reading, F
     }
     let stdout = drain(child.stdout.take().unwrap());
     let stderr = drain(child.stderr.take().unwrap());
-    let timeout = || FetchError::Other("agy timed out after 60 seconds".into());
+    let timeout = || FetchError::Other("agy 실행 시간이 60초를 초과했습니다".into());
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -145,10 +145,12 @@ pub(crate) fn agy(path: Option<&Path>, group: Option<&str>) -> Result<Reading, F
             }
         }
     };
-    let out = stdout.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .map_err(|_| timeout())?.map_err(io_error)?;
-    stderr.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .map_err(|_| timeout())?.map_err(io_error)?;
+    let output_deadline = deadline.max(Instant::now() + Duration::from_secs(5));
+    let output_timeout = || FetchError::Other("agy 출력을 기다리는 시간이 초과되었습니다".into());
+    let out = stdout.recv_timeout(output_deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| output_timeout())?.map_err(io_error)?;
+    stderr.recv_timeout(output_deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| output_timeout())?.map_err(io_error)?;
     if status.success() {
         if let Some(reading) = parse_agy(&out, group) {
             return Ok(reading);
@@ -156,7 +158,7 @@ pub(crate) fn agy(path: Option<&Path>, group: Option<&str>) -> Result<Reading, F
     }
     let snippet: String = String::from_utf8_lossy(&out).chars()
         .filter(|c| !matches!(c, '\r' | '\n')).take(200).collect();
-    Err(FetchError::Other(format!("agy usage failed: {snippet}")))
+    Err(FetchError::Other(format!("agy 사용량을 가져오지 못했습니다: {snippet}")))
 }
 
 fn parse_agy(bytes: &[u8], group: Option<&str>) -> Option<Reading> {
@@ -197,7 +199,7 @@ fn parse_agy(bytes: &[u8], group: Option<&str>) -> Option<Reading> {
             reading.usage = usage;
         } else {
             let percent = |l: Option<Limit>| l.map_or("–".into(), |l| format!("{:.0}%", l.percent));
-            reading.details.push(format!("{name}: 5h {} · weekly {}", percent(usage.five_hour), percent(usage.weekly)));
+            reading.details.push(format!("{name}: 5시간 {} · 주간 {}", percent(usage.five_hour), percent(usage.weekly)));
         }
     }
     Some(reading)
@@ -214,7 +216,7 @@ mod tests {
         assert_eq!(reading.usage.five_hour.unwrap().percent, 2.0);
         assert_eq!(reading.usage.weekly.unwrap().percent, 17.0);
         assert_eq!(reading.as_of, Some(1797856510));
-        assert_eq!(reading.details[0], "Credits: no, balance 0");
+        assert_eq!(reading.details[0], "크레딧: 없음, 잔액 0");
     }
 
     #[test]
@@ -237,7 +239,7 @@ mod tests {
         assert_eq!(reading.group.as_deref(), Some("Gemini Models"));
         assert_eq!(reading.usage.five_hour.unwrap().percent, 0.0);
         assert!((reading.usage.weekly.unwrap().percent - 16.6).abs() < 0.01);
-        assert_eq!(reading.details, ["Claude and GPT models: 5h 0% · weekly 0%"]);
+        assert_eq!(reading.details, ["Claude and GPT models: 5시간 0% · 주간 0%"]);
 
         let reading = parse_agy(bytes, Some("Claude and GPT models")).unwrap();
         assert_eq!(reading.group.as_deref(), Some("Claude and GPT models"));
