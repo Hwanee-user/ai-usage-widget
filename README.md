@@ -69,13 +69,17 @@ Untick **Start with Windows**, click **Exit**, and delete the exe. Settings live
 
 ## Build from source
 
-Needs [Rust](https://rustup.rs/) (MSVC toolchain) and the Windows SDK.
+The standard build requires [Rust](https://rustup.rs/) (MSVC toolchain), Visual Studio Build Tools, and the Windows SDK.
 
 ```
 git clone https://github.com/AbdoSarmini/claude-usage-widget-for-windows-taskbar
 cd claude-usage-widget-for-windows-taskbar
 cargo build --release
 ```
+
+On this PC, run `build-xwin.cmd` for an offline release build. It requires the Rust
+`x86_64-pc-windows-msvc` toolchain and MSVC CRT and Windows SDK libraries already
+cached by `cargo xwin cache xwin`.
 
 ## Disclaimer
 

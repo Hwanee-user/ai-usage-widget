@@ -1,1 +1,2 @@
+// Reference only. The build generates resources in build.rs.
 1 ICON "assets/icon.ico"
