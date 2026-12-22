@@ -30,6 +30,7 @@ use windows_sys::core::w;
 
 const WM_APP_RESULT: u32 = WM_APP + 1;
 const WM_APP_CSWAP: u32 = WM_APP + 2; // claude-swap finished; lparam: Box<Result<(), String>>
+const WM_APP_SETUP_NOTICE: u32 = WM_APP + 3;
 const T_LAYOUT: usize = 1; // keeps the widget attached and positioned
 const T_ROLL: usize = 5; // animation frames while numbers roll
 /// How long a changed number rolls.
@@ -40,6 +41,7 @@ const T_FETCH_BASE: usize = 1000; // + account id, one-shot: that account's next
 const ID_REFRESH: usize = 1;
 const ID_OPEN: usize = 2;
 const ID_OPEN_CODEX: usize = 24;
+const ID_SHOW_CLAUDE: usize = 27;
 const ID_SHOW_CODEX: usize = 25;
 const ID_SHOW_AGY: usize = 26;
 const ID_AGY_GROUP_BASE: usize = 1000;
@@ -148,7 +150,7 @@ enum Kind {
 impl Kind {
     fn show_setting(self) -> &'static str {
         match self {
-            Kind::Claude => unreachable!(),
+            Kind::Claude => "ShowClaude",
             Kind::Codex => "ShowCodex",
             Kind::Agy => "ShowAgy",
         }
@@ -366,10 +368,11 @@ fn main() {
             s.rows_per_col = read_setting("AccountsPerColumn")
                 .filter(|v| (1..=render::MAX_ROWS_PER_COLUMN as u32).contains(v))
                 .unwrap_or(DEFAULT_PER_COL);
+            let show_claude = read_setting(Kind::Claude.show_setting()).unwrap_or(1) != 0;
             for dir in load_account_dirs() {
                 let id = s.next_id;
                 s.next_id += 1;
-                s.accounts.push(Account::new(id, Kind::Claude, dir, true));
+                s.accounts.push(Account::new(id, Kind::Claude, dir, show_claude));
             }
             s.agy_path = read_string_setting("AgyPath").filter(|p| !p.is_empty()).map(PathBuf::from);
             s.agy_group = read_string_setting("AgyGroup");
@@ -380,10 +383,14 @@ fn main() {
                 s.accounts.push(Account::new(id, kind, PathBuf::new(), visible));
             }
         });
+        let show_setup_notice = setup_sources();
         ensure_widget();
         SetTimer(ctl, T_LAYOUT, 1000, None);
         SetTimer(ctl, T_TICK, 30_000, None);
         start_fetch_all();
+        if show_setup_notice {
+            PostMessageW(ctl, WM_APP_SETUP_NOTICE, 0, 0);
+        }
 
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
@@ -888,6 +895,33 @@ fn write_setting(name: &str, v: u32) {
     }
 }
 
+/// Detect local tools once and return whether to show the setup notice.
+fn setup_sources() -> bool {
+    if read_setting("SetupDone").is_some() {
+        return false;
+    }
+    let detected = with(|s| [
+        (Kind::Claude, s.accounts.iter().any(|a| a.kind == Kind::Claude && api::has_login(&a.dir))),
+        (Kind::Codex, sources::codex_has_history()),
+        (Kind::Agy, sources::find_agy(s.agy_path.as_deref()).is_some()),
+    ]);
+    let any_detected = detected.iter().any(|&(_, found)| found);
+    if any_detected {
+        for (kind, found) in detected {
+            if !found && read_setting(kind.show_setting()).is_none() {
+                write_setting(kind.show_setting(), 0);
+                with(|s| {
+                    for a in s.accounts.iter_mut().filter(|a| a.kind == kind) {
+                        a.visible = false;
+                    }
+                });
+            }
+        }
+    }
+    write_setting("SetupDone", 1);
+    !any_detected
+}
+
 fn set_interval(secs: u32) {
     with(|s| s.interval = secs);
     write_setting("IntervalSeconds", secs);
@@ -1011,7 +1045,8 @@ unsafe fn add_account() {
         let id = s.next_id;
         s.next_id += 1;
         let index = s.accounts.iter().position(|a| a.kind != Kind::Claude).unwrap_or(s.accounts.len());
-        s.accounts.insert(index, Account::new(id, Kind::Claude, dir, true));
+        let visible = s.accounts[0].visible; // The first account is always Claude.
+        s.accounts.insert(index, Account::new(id, Kind::Claude, dir, visible));
         id
     });
     save_accounts();
@@ -1403,6 +1438,7 @@ unsafe fn show_menu() {
         AppendMenuW(accounts, removable, ID_REMOVE_BASE + i, text.as_ptr());
     }
     AppendMenuW(menu, MF_POPUP, accounts as usize, w!("Claude 계정"));
+    AppendMenuW(menu, tick(ID_SHOW_CLAUDE), ID_SHOW_CLAUDE, w!("Claude 표시"));
     AppendMenuW(menu, tick(ID_SHOW_CODEX), ID_SHOW_CODEX, w!("Codex 표시"));
     AppendMenuW(menu, tick(ID_SHOW_AGY), ID_SHOW_AGY, w!("agy 표시"));
     let (groups, selected) = with(|s| {
@@ -1504,6 +1540,7 @@ thread_local! {
 /// Whether a setting's menu item is ticked, or None for items that are not settings.
 fn source_kind(id: usize) -> Option<Kind> {
     match id {
+        ID_SHOW_CLAUDE => Some(Kind::Claude),
         ID_SHOW_CODEX => Some(Kind::Codex),
         ID_SHOW_AGY => Some(Kind::Agy),
         _ => None,
@@ -1511,16 +1548,15 @@ fn source_kind(id: usize) -> Option<Kind> {
 }
 
 fn refetch_source(kind: Kind) {
-    let id = with(|s| {
-        let a = s.accounts.iter_mut().find(|a| a.kind == kind)?;
-        if a.visible {
+    let ids = with(|s| {
+        s.accounts.iter_mut().filter(|a| a.kind == kind && a.visible).map(|a| {
             // Enabling a source or selecting an agy group requests an immediate read.
             a.last_started = None;
             a.refetch = a.fetching;
-        }
-        Some(a.id)
+            a.id
+        }).collect::<Vec<_>>()
     });
-    if let Some(id) = id {
+    for id in ids {
         start_fetch(id);
     }
 }
@@ -1576,16 +1612,18 @@ fn setting_checked(id: usize) -> Option<bool> {
 /// Applies a setting picked in the menu. Returns false for other items.
 fn apply_setting(id: usize) -> bool {
     if let Some(kind) = source_kind(id) {
-        let (ctl, id, visible) = with(|s| {
-            let a = s.accounts.iter_mut().find(|a| a.kind == kind).unwrap();
-            a.visible = !a.visible;
-            (s.ctl, a.id, a.visible)
+        let visible = !setting_checked(id).unwrap_or(false);
+        with(|s| {
+            for a in s.accounts.iter_mut().filter(|a| a.kind == kind) {
+                a.visible = visible;
+                if !visible {
+                    unsafe { KillTimer(s.ctl, T_FETCH_BASE + a.id as usize) };
+                }
+            }
         });
         write_setting(kind.show_setting(), visible as u32);
         if visible {
             refetch_source(kind);
-        } else {
-            unsafe { KillTimer(ctl, T_FETCH_BASE + id as usize) };
         }
         ensure_widget();
         update_tooltip();
@@ -1870,6 +1908,13 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             } else {
                 hide_menu_tip();
             }
+            0
+        }
+        WM_APP_SETUP_NOTICE => {
+            message(
+                "Claude Code, Codex, agy 중 로그인한 도구를 찾지 못했습니다.\n\n이 위젯은 각 도구의 로그인 정보와 사용 기록을 읽어 사용량을 보여 줍니다. 사용할 도구에 먼저 로그인해 주세요.\n\n안 쓰는 줄은 우클릭 메뉴에서 끌 수 있습니다.",
+                MB_OK | MB_ICONINFORMATION,
+            );
             0
         }
         WM_APP_CSWAP => {

@@ -22,13 +22,16 @@ fn user_path(relative: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(relative))
 }
 
-pub(crate) fn codex() -> Result<Reading, FetchError> {
+fn codex_sessions() -> Option<PathBuf> {
     let home = std::env::var_os("CODEX_HOME")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
         .or_else(|| user_path(".codex"));
-    let mut files = Vec::new();
-    let mut dirs: Vec<_> = home.into_iter().map(|p| p.join("sessions")).collect();
+    Some(home?.join("sessions"))
+}
+
+fn any_codex_rollout(sessions: PathBuf, mut visit: impl FnMut(fs::DirEntry) -> bool) -> bool {
+    let mut dirs = vec![sessions];
     while let Some(dir) = dirs.pop() {
         let Ok(entries) = fs::read_dir(dir) else { continue };
         for entry in entries.flatten() {
@@ -38,13 +41,28 @@ pub(crate) fn codex() -> Result<Reading, FetchError> {
             } else if kind.is_file() {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                if name.starts_with("rollout-") && name.ends_with(".jsonl") {
-                    if let Ok(time) = entry.metadata().and_then(|m| m.modified()) {
-                        files.push((time, entry.path()));
-                    }
+                if name.starts_with("rollout-") && name.ends_with(".jsonl") && visit(entry) {
+                    return true;
                 }
             }
         }
+    }
+    false
+}
+
+pub(crate) fn codex_has_history() -> bool {
+    codex_sessions().is_some_and(|sessions| any_codex_rollout(sessions, |_| true))
+}
+
+pub(crate) fn codex() -> Result<Reading, FetchError> {
+    let mut files = Vec::new();
+    if let Some(sessions) = codex_sessions() {
+        any_codex_rollout(sessions, |entry| {
+            if let Ok(time) = entry.metadata().and_then(|m| m.modified()) {
+                files.push((time, entry.path()));
+            }
+            false
+        });
     }
     files.sort_unstable_by(|a, b| b.cmp(a));
     files.iter().take(5).find_map(|(_, path)| read_tail(path).ok().flatten())
@@ -100,14 +118,18 @@ fn parse_codex_tail(bytes: &[u8], clipped: bool) -> Option<Reading> {
     })
 }
 
-pub(crate) fn agy(path: Option<&Path>, group: Option<&str>) -> Result<Reading, FetchError> {
+pub(crate) fn find_agy(path: Option<&Path>) -> Option<PathBuf> {
     let default = user_path(".gemini\\bin\\agy.exe");
-    let exe = path.or(default.as_deref())
+    path.or(default.as_deref())
         .and_then(|p| fs::canonicalize(p).ok().filter(|p| p.is_file()))
         .or_else(|| {
             std::env::split_paths(&std::env::var_os("PATH")?)
                 .find_map(|p| fs::canonicalize(p.join("agy.exe")).ok().filter(|p| p.is_file()))
         })
+}
+
+pub(crate) fn agy(path: Option<&Path>, group: Option<&str>) -> Result<Reading, FetchError> {
+    let exe = find_agy(path)
         .ok_or_else(|| FetchError::Other("agy를 찾을 수 없습니다".into()))?;
     let work = PathBuf::from(std::env::var_os("LOCALAPPDATA")
         .ok_or_else(|| FetchError::Other("LOCALAPPDATA를 확인할 수 없습니다".into()))?)
@@ -208,6 +230,30 @@ fn parse_agy(bytes: &[u8], group: Option<&str>) -> Option<Reading> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_local_tools_without_reading_or_running_them() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("ai-usage-{}-{stamp}", std::process::id()));
+        let sessions = dir.join("sessions");
+        let nested = sessions.join("2026");
+        std::fs::create_dir_all(nested.join("rollout-directory.jsonl")).unwrap();
+        std::fs::write(nested.join("unrelated.jsonl"), []).unwrap();
+        let before = super::any_codex_rollout(sessions.clone(), |_| true);
+        std::fs::write(nested.join("rollout-example.jsonl"), []).unwrap();
+        let after = super::any_codex_rollout(sessions, |_| true);
+
+        let exe = dir.join("agy.exe");
+        std::fs::write(&exe, []).unwrap();
+        let expected_exe = std::fs::canonicalize(&exe).unwrap();
+        let found_exe = super::find_agy(Some(&exe));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!before);
+        assert!(after);
+        assert_eq!(found_exe, Some(expected_exe));
+    }
 
     #[test]
     fn codex_latest_sample() {
