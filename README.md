@@ -9,6 +9,12 @@ Windows 11 작업표시줄 시계 옆에 **Claude · Codex · agy(Antigravity CL
 | --- | --- |
 | ![아이콘 모드](docs/screenshot-icons.png) | ![아이콘+이름 모드](docs/screenshot-icons-names.png) |
 
+## 다운로드
+
+**[ai-usage-widget.exe 내려받기](https://github.com/Hwanee-user/ai-usage-widget/releases/latest/download/ai-usage-widget.exe)** · [모든 버전](https://github.com/Hwanee-user/ai-usage-widget/releases)
+
+설치 과정은 없습니다. 계속 둘 폴더로 옮긴 뒤 실행하세요. 쓰는 도구에 로그인돼 있어야 사용량이 나옵니다.
+
 ## 보여 주는 것
 
 | 줄 | 읽는 곳 | 참고 |
