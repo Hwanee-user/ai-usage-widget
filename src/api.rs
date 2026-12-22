@@ -336,7 +336,7 @@ fn fable_limit(v: &Value) -> Option<Limit> {
 }
 
 /// Parses e.g. "2026-11-11T14:10:00.320228+00:00" into unix seconds.
-fn parse_iso8601(s: &str) -> Option<i64> {
+pub(crate) fn parse_iso8601(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     let num = |r: std::ops::Range<usize>| -> Option<i64> { s.get(r)?.parse().ok() };
     let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);

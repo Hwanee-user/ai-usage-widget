@@ -3,7 +3,7 @@
 mod api;
 mod http;
 mod render;
-mod update;
+mod sources;
 
 use http::wide;
 use std::cell::{Cell, RefCell};
@@ -30,19 +30,20 @@ use windows_sys::core::w;
 
 const WM_APP_RESULT: u32 = WM_APP + 1;
 const WM_APP_CSWAP: u32 = WM_APP + 2; // claude-swap finished; lparam: Box<Result<(), String>>
-const WM_APP_UPDATE: u32 = WM_APP + 3; // update check or install finished; lparam: Box<UpdateMsg>
 const T_LAYOUT: usize = 1; // keeps the widget attached and positioned
 const T_ROLL: usize = 5; // animation frames while numbers roll
 /// How long a changed number rolls.
 const ROLL_SECS: f32 = 0.45;
 const T_TICK: usize = 3; // refreshes tooltip countdowns
-const T_UPDATE: usize = 4; // one-shot: next check for a new release
 const T_FETCH_BASE: usize = 1000; // + account id, one-shot: that account's next fetch
 
 const ID_REFRESH: usize = 1;
 const ID_OPEN: usize = 2;
+const ID_OPEN_CODEX: usize = 24;
+const ID_SHOW_CODEX: usize = 25;
+const ID_SHOW_AGY: usize = 26;
+const ID_AGY_GROUP_BASE: usize = 1000;
 const ID_CSWAP: usize = 9;
-const ID_UPDATE: usize = 10;
 const ID_AUTOSTART: usize = 3;
 const ID_EXIT: usize = 4;
 const ID_SHOW_LEFT: usize = 5;
@@ -69,6 +70,7 @@ const DEFAULT_RING_MARGIN: u32 = 2;
 const DEV: bool = cfg!(any(debug_assertions, feature = "dev"));
 /// Fake data changes this often.
 const FAKE_DATA_SECS: u32 = 15;
+const AGY_MIN_SECS: u32 = 60;
 const ID_ADD_ACCOUNT: usize = 7;
 const ID_REMOVE_BASE: usize = 300; // + index into accounts
 const ID_PER_COL_BASE: usize = 400; // + accounts per column (1 to 3)
@@ -105,8 +107,8 @@ use render::DEFAULT_FONT_SIZE;
 
 const USAGE_URL: &str = "https://claude.ai/settings/usage";
 const RUN_KEY: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE: *const u16 = w!("ClaudeUsageWidget");
-const SETTINGS_KEY: *const u16 = w!("Software\\ClaudeUsageWidget");
+const RUN_VALUE: *const u16 = w!("AiUsageWidgetRs");
+const SETTINGS_KEY: *const u16 = w!("Software\\AiUsageWidgetRs");
 
 #[derive(Clone, PartialEq)]
 struct RenderKey {
@@ -136,7 +138,31 @@ struct RenderKey {
 }
 
 /// One Claude Code login, found in its config folder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Claude,
+    Codex,
+    Agy,
+}
+
+impl Kind {
+    fn show_setting(self) -> &'static str {
+        match self {
+            Kind::Claude => unreachable!(),
+            Kind::Codex => "ShowCodex",
+            Kind::Agy => "ShowAgy",
+        }
+    }
+}
+
 struct Account {
+    kind: Kind,
+    visible: bool,
+    details: Vec<String>,
+    group: Option<String>,
+    as_of: Option<i64>,
+    last_started: Option<Instant>,
+    refetch: bool,
     /// Stable id; also picks the account's fetch timer.
     id: u32,
     dir: PathBuf,
@@ -153,13 +179,34 @@ struct Account {
 }
 
 impl Account {
-    fn new(id: u32, dir: PathBuf) -> Account {
-        let label = api::account_label(&dir);
-        Account { id, dir, label, usage: None, prev: None, last_ok: None, error: None, fetching: false, rate_limited: 0 }
+    fn new(id: u32, kind: Kind, dir: PathBuf, visible: bool) -> Account {
+        let label = match kind {
+            Kind::Claude => api::account_label(&dir),
+            Kind::Codex => "Codex".into(),
+            Kind::Agy => "agy".into(),
+        };
+        Account { id, kind, visible, details: Vec::new(), group: None, as_of: None, last_started: None, refetch: false, dir, label, usage: None, prev: None, last_ok: None, error: None, fetching: false, rate_limited: 0 }
     }
 
     fn is_stale(&self) -> bool {
-        self.error.is_some() && self.last_ok.map_or(true, |t| now() - t > 600)
+        (self.error.is_some() && self.last_ok.map_or(true, |t| now() - t > 600))
+            || (self.kind == Kind::Codex && self.as_of.is_some_and(|t| now() - t > 6 * 3600))
+    }
+
+    fn account_label(&self) -> &str {
+        &self.label
+    }
+
+    fn display_usage(&self, mut usage: api::Usage) -> api::Usage {
+        if self.kind == Kind::Codex {
+            let now = now();
+            for limit in [&mut usage.five_hour, &mut usage.weekly].into_iter().flatten() {
+                if limit.resets_at.is_some_and(|t| t <= now) {
+                    limit.percent = 0.0;
+                }
+            }
+        }
+        usage
     }
 }
 
@@ -214,10 +261,10 @@ struct State {
     cswap: Option<PathBuf>,
     /// A `cswap switch` is running.
     cswap_running: bool,
-    /// A newer release, once a check found one.
-    update: Option<update::Release>,
-    /// What the updater is doing, shown greyed out in the menu.
-    update_busy: Option<&'static str>,
+    agy_path: Option<PathBuf>,
+    agy_group: Option<String>,
+    agy_groups: Vec<String>,
+
 }
 
 thread_local! {
@@ -228,7 +275,7 @@ thread_local! {
         interval: DEFAULT_INTERVAL, show_left: false,
         font_size: DEFAULT_FONT_SIZE, icon_size: DEFAULT_ICON_SIZE, hide_icon: false, hide_labels: false, hide_percent: false, on_left: false, pixel_icon: false, rings: false, ring_text: false, ring_color_only: false, ring_space: false, ring_margin: DEFAULT_RING_MARGIN, roll: false, hide_five: false, hide_week: false, hide_fable: false, rows_per_col: DEFAULT_PER_COL,
         fake_data: false, menu_tip: null_mut(),
-        cswap: None, cswap_running: false, update: None, update_busy: None,
+        cswap: None, cswap_running: false, agy_path: None, agy_group: None, agy_groups: Vec::new(),
     });
 }
 
@@ -242,24 +289,13 @@ fn now() -> i64 {
 
 fn main() {
     unsafe {
-        // Single instance. Right after an update the previous copy may still
-        // be exiting, so the new one waits for it instead of quitting.
-        let after_update = std::env::args().any(|a| a == update::UPDATED_ARG);
-        let mut tries = 0;
-        loop {
-            let m = CreateMutexW(null(), 0, w!("Local\\ClaudeUsageWidget.Singleton"));
-            if GetLastError() != ERROR_ALREADY_EXISTS {
-                break;
-            }
-            CloseHandle(m);
-            tries += 1;
-            if !after_update || tries > 50 {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
+        let mutex = CreateMutexW(null(), 0, w!("Local\\AiUsageWidgetRs.Singleton"));
+        if mutex.is_null() {
+            return;
         }
-        if let Ok(exe) = std::env::current_exe() {
-            std::thread::spawn(move || update::clean_up_old(&exe));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(mutex);
+            return;
         }
         repoint_autostart();
         // The folder picker needs COM on this thread.
@@ -267,8 +303,8 @@ fn main() {
         let hinst = GetModuleHandleW(null());
         let cursor = LoadCursorW(null_mut(), IDC_ARROW);
         for (name, proc_) in [
-            (w!("ClaudeUsageCtl"), Some(ctl_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT)),
-            (w!("ClaudeUsageWidget"), Some(widget_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT)),
+            (w!("AiUsageRsCtl"), Some(ctl_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT)),
+            (w!("AiUsageRsWidget"), Some(widget_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT)),
         ] {
             let wc = WNDCLASSW {
                 lpfnWndProc: proc_,
@@ -288,7 +324,7 @@ fn main() {
         // Hidden top-level window: owns timers and receives broadcasts
         // (TaskbarCreated, theme changes) that a taskbar child would not.
         let ctl = CreateWindowExW(
-            WS_EX_TOOLWINDOW, w!("ClaudeUsageCtl"), w!("Claude Usage Widget"), WS_POPUP,
+            WS_EX_TOOLWINDOW, w!("AiUsageRsCtl"), w!("AI Usage Widget"), WS_POPUP,
             0, 0, 0, 0, null_mut(), null_mut(), hinst, null(),
         );
         let msg = RegisterWindowMessageW(w!("TaskbarCreated"));
@@ -330,13 +366,20 @@ fn main() {
             for dir in load_account_dirs() {
                 let id = s.next_id;
                 s.next_id += 1;
-                s.accounts.push(Account::new(id, dir));
+                s.accounts.push(Account::new(id, Kind::Claude, dir, true));
+            }
+            s.agy_path = read_string_setting("AgyPath").filter(|p| !p.is_empty()).map(PathBuf::from);
+            s.agy_group = read_string_setting("AgyGroup");
+            for kind in [Kind::Codex, Kind::Agy] {
+                let id = s.next_id;
+                s.next_id += 1;
+                let visible = read_setting(kind.show_setting()).unwrap_or(1) != 0;
+                s.accounts.push(Account::new(id, kind, PathBuf::new(), visible));
             }
         });
         ensure_widget();
         SetTimer(ctl, T_LAYOUT, 1000, None);
         SetTimer(ctl, T_TICK, 30_000, None);
-        SetTimer(ctl, T_UPDATE, UPDATE_FIRST_CHECK_MS, None);
         start_fetch_all();
 
         let mut m: MSG = std::mem::zeroed();
@@ -344,6 +387,7 @@ fn main() {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+        CloseHandle(mutex);
     }
 }
 
@@ -352,32 +396,61 @@ fn main() {
 fn start_fetch(id: u32) {
     let job = with(|s| {
         let a = s.accounts.iter_mut().find(|a| a.id == id)?;
-        if a.fetching {
+        if !a.visible || a.fetching {
             return None;
         }
+        if a.kind == Kind::Agy {
+            if let Some(at) = a.last_started {
+                let remaining = std::time::Duration::from_secs(AGY_MIN_SECS.into())
+                    .saturating_sub(at.elapsed());
+                if !remaining.is_zero() {
+                    let millis = remaining.as_millis() as u32 + 1;
+                    unsafe { SetTimer(s.ctl, T_FETCH_BASE + id as usize, millis, None) };
+                    return None;
+                }
+            }
+        }
         a.fetching = true;
-        Some((s.ctl as isize, a.dir.clone(), s.fake_data))
+        a.last_started = Some(Instant::now());
+        Some((s.ctl as isize, a.kind, a.dir.clone(), s.fake_data, s.agy_path.clone(), s.agy_group.clone()))
     });
-    let Some((ctl, dir, fake)) = job else { return };
+    let Some((ctl, kind, dir, fake, path, group)) = job else { return };
     unsafe { KillTimer(ctl as HWND, T_FETCH_BASE + id as usize) };
     std::thread::spawn(move || {
-        let r = if fake { Ok(api::fake_usage()) } else { api::fetch(&dir) };
-        let label = api::account_label(&dir);
+        let label = (kind == Kind::Claude).then(|| api::account_label(&dir));
+        let r = if fake {
+            let mut usage = api::fake_usage();
+            if kind != Kind::Claude {
+                usage.fable = None;
+            }
+            Ok(sources::Reading {
+                usage,
+                as_of: (kind == Kind::Codex).then(now),
+                group: (kind == Kind::Agy).then(|| group.unwrap_or_else(|| "Gemini Models".into())),
+                ..sources::Reading::default()
+            })
+        } else {
+            match kind {
+                Kind::Claude => api::fetch(&dir).map(|usage| sources::Reading { usage, ..sources::Reading::default() }),
+                Kind::Codex => sources::codex(),
+                Kind::Agy => sources::agy(path.as_deref(), group.as_deref()),
+            }
+        };
         let msg = Box::new(FetchResult { id, label, r });
         unsafe { PostMessageW(ctl as HWND, WM_APP_RESULT, 0, Box::into_raw(msg) as LPARAM) };
     });
 }
 
 fn start_fetch_all() {
-    for id in with(|s| s.accounts.iter().map(|a| a.id).collect::<Vec<_>>()) {
+    for id in with(|s| s.accounts.iter().filter(|a| a.visible).map(|a| a.id).collect::<Vec<_>>()) {
         start_fetch(id);
     }
 }
 
 struct FetchResult {
     id: u32,
-    label: String,
-    r: Result<api::Usage, api::FetchError>,
+    label: Option<String>,
+    r: Result<sources::Reading, api::FetchError>,
 }
 
 fn on_result(res: FetchResult) {
@@ -387,12 +460,23 @@ fn on_result(res: FetchResult) {
         // Ignore results for an account removed while it was fetching.
         let a = s.accounts.iter_mut().find(|a| a.id == res.id)?;
         a.fetching = false;
-        a.label = res.label;
-        let limited = matches!(res.r, Err(api::FetchError::RateLimited));
+        if let Some(label) = res.label {
+            a.label = label;
+        }
+        let limited = a.kind == Kind::Claude && matches!(res.r, Err(api::FetchError::RateLimited));
         match res.r {
             Ok(u) => {
                 a.prev = a.usage.filter(|_| roll).map(|old| (old, Instant::now()));
-                a.usage = Some(u);
+                a.usage = Some(u.usage);
+                a.details = u.details;
+                a.as_of = u.as_of;
+                if let Some(group) = u.group {
+                    a.label = format!("agy ({group})");
+                    a.group = Some(group);
+                }
+                if a.kind == Kind::Agy && !u.groups.is_empty() {
+                    s.agy_groups = u.groups;
+                }
                 a.last_ok = Some(now());
                 a.error = None;
             }
@@ -404,11 +488,17 @@ fn on_result(res: FetchResult) {
             a.rate_limited = 0;
         }
         let wait = if s.fake_data { FAKE_DATA_SECS } else { backoff_secs(interval, a.rate_limited) };
-        Some((s.ctl, wait))
+        let refetch = std::mem::take(&mut a.refetch);
+        let wait = if a.kind == Kind::Agy { wait.max(AGY_MIN_SECS) } else { wait };
+        a.visible.then_some((s.ctl, wait, refetch))
     });
-    if let Some((ctl, secs)) = next {
+    if let Some((ctl, secs, refetch)) = next {
         unsafe {
-            SetTimer(ctl, T_FETCH_BASE + res.id as usize, secs * 1000, None);
+            if refetch {
+                start_fetch(res.id);
+            } else {
+                SetTimer(ctl, T_FETCH_BASE + res.id as usize, secs * 1000, None);
+            }
             SetTimer(ctl, T_ROLL, 15, None); // stops itself once nothing rolls
         }
     }
@@ -442,7 +532,7 @@ fn ensure_widget() {
             }
             widget = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                w!("ClaudeUsageWidget"), w!("Claude Usage"),
+                w!("AiUsageRsWidget"), w!("AI Usage Widget"),
                 WS_CHILD | WS_CLIPSIBLINGS,
                 0, 0, 1, 1, taskbar, null_mut(), GetModuleHandleW(null()), null(),
             );
@@ -480,13 +570,15 @@ fn ensure_widget() {
             let rows: Vec<render::Row> = s
                 .accounts
                 .iter()
+                .filter(|a| a.visible)
                 .map(|a| {
-                    let u = a.usage.unwrap_or_default();
+                    let u = a.display_usage(a.usage.unwrap_or_default());
                     render::Row {
                         five: u.five_hour.map(|l| l.percent),
                         week: u.weekly.map(|l| l.percent),
                         fable: u.fable.map(|l| l.percent),
                         roll: a.prev.and_then(|(o, at)| {
+                            let o = a.display_usage(o);
                             let t = at.elapsed().as_secs_f32() / ROLL_SECS;
                             let pct = |l: Option<api::Limit>| l.map(|l| l.percent);
                             (t < 1.0).then_some(([pct(o.five_hour), pct(o.weekly), pct(o.fable)], t))
@@ -497,7 +589,7 @@ fn ensure_widget() {
                 .collect();
             // Plans without a 5-hour limit (Ultra) report none: hide the group
             // on its own once every loaded account says so.
-            let mut loaded = s.accounts.iter().filter_map(|a| a.usage).peekable();
+            let mut loaded = s.accounts.iter().filter(|a| a.visible).filter_map(|a| a.usage).peekable();
             let hide_five = s.hide_five || (loaded.peek().is_some() && loaded.all(|u| !u.has_five_hour));
             let key = RenderKey {
                 h,
@@ -657,8 +749,9 @@ fn update_tooltip() {
 }
 
 fn tooltip_text(s: &State) -> String {
-    let mut out = String::from("Claude usage");
-    let multi = s.accounts.len() > 1;
+    let mut out = String::from("AI usage");
+    let count = s.accounts.iter().filter(|a| a.visible).count();
+    let multi = count > 1;
     let indent = if multi { "  " } else { "" };
     let line = |name: &str, l: Option<api::Limit>, with_day: bool| -> String {
         match l {
@@ -677,16 +770,16 @@ fn tooltip_text(s: &State) -> String {
             }
         }
     };
-    for (i, a) in s.accounts.iter().enumerate() {
+    for (i, a) in s.accounts.iter().filter(|a| a.visible).enumerate() {
         if multi {
             // Say where the account sits: columns top to bottom, then left to right.
             let per = s.rows_per_col as usize;
-            out += &format!("\n\n{}. {}", i + 1, a.label);
-            if s.accounts.len() > per {
+            out += &format!("\n\n{}. {}", i + 1, a.account_label());
+            if count > per {
                 out += &format!(" (column {}, row {})", i / per + 1, i % per + 1);
             }
         }
-        let u = a.usage.unwrap_or_default();
+        let u = a.display_usage(a.usage.unwrap_or_default());
         if a.usage.is_some() {
             if u.has_five_hour {
                 out += &line("5-hour", u.five_hour, false);
@@ -696,8 +789,15 @@ fn tooltip_text(s: &State) -> String {
                 out += &line("Fable (weekly)", u.fable, true);
             }
         }
-        if let Some(t) = a.last_ok {
+        if a.kind == Kind::Codex {
+            if let Some(t) = a.as_of {
+                out += &format!("\n{indent}As of {}", local_time(t, true));
+            }
+        } else if let Some(t) = a.last_ok {
             out += &format!("\n{indent}Updated {}", local_time(t, false));
+        }
+        for detail in &a.details {
+            out += &format!("\n  {detail}");
         }
         if let Some(e) = &a.error {
             out += &format!("\n{indent}⚠ {e}");
@@ -834,7 +934,7 @@ fn load_account_dirs() -> Vec<PathBuf> {
 
 fn save_accounts() {
     let joined = with(|s| {
-        s.accounts.iter().map(|a| a.dir.display().to_string()).collect::<Vec<_>>().join("|")
+        s.accounts.iter().filter(|a| a.kind == Kind::Claude).map(|a| a.dir.display().to_string()).collect::<Vec<_>>().join("|")
     });
     write_string_setting("Accounts", &joined);
 }
@@ -846,7 +946,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 
 unsafe fn message(text: &str, flags: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     let ctl = with(|s| s.ctl);
-    MessageBoxW(ctl, wide(text).as_ptr(), w!("Claude Usage Widget"), flags | MB_SETFOREGROUND)
+    MessageBoxW(ctl, wide(text).as_ptr(), w!("AI Usage Widget"), flags | MB_SETFOREGROUND)
 }
 
 /// Asks for a folder with the standard Windows folder picker.
@@ -894,14 +994,15 @@ unsafe fn add_account() {
         }
         picked
     };
-    if with(|s| s.accounts.iter().any(|a| same_dir(&a.dir, &dir))) {
+    if with(|s| s.accounts.iter().any(|a| a.kind == Kind::Claude && same_dir(&a.dir, &dir))) {
         message("This account is already in the widget.", MB_OK | MB_ICONINFORMATION);
         return;
     }
     let id = with(|s| {
         let id = s.next_id;
         s.next_id += 1;
-        s.accounts.push(Account::new(id, dir));
+        let index = s.accounts.iter().position(|a| a.kind != Kind::Claude).unwrap_or(s.accounts.len());
+        s.accounts.insert(index, Account::new(id, Kind::Claude, dir, true));
         id
     });
     save_accounts();
@@ -1071,122 +1172,6 @@ fn cswap_switch(exe: &Path) -> Result<(), String> {
     } else {
         let detail = [stderr.trim(), stdout.trim()].into_iter().find(|t| !t.is_empty());
         Err(detail.unwrap_or("cswap failed.").chars().take(500).collect())
-    }
-}
-
-// ---------- updates ----------
-
-/// First check shortly after launch, then once a day.
-const UPDATE_FIRST_CHECK_MS: u32 = 15_000;
-const UPDATE_EVERY_MS: u32 = 24 * 60 * 60 * 1000;
-
-enum UpdateMsg {
-    Checked { manual: bool, r: Result<Option<update::Release>, String> },
-    Installed { rel: update::Release, r: Result<(), update::InstallError> },
-}
-
-fn post_update(ctl: isize, msg: UpdateMsg) {
-    unsafe { PostMessageW(ctl as HWND, WM_APP_UPDATE, 0, Box::into_raw(Box::new(msg)) as LPARAM) };
-}
-
-/// Looks for a newer release. `manual` (from the menu) also reports
-/// "up to date" and errors; the daily check stays quiet.
-fn start_update_check(manual: bool) {
-    let ctl = with(|s| {
-        if s.update_busy.is_some() {
-            return None;
-        }
-        s.update_busy = Some("Checking for updates…");
-        Some(s.ctl as isize)
-    });
-    let Some(ctl) = ctl else { return };
-    std::thread::spawn(move || post_update(ctl, UpdateMsg::Checked { manual, r: update::check() }));
-}
-
-fn start_update_install() {
-    let job = with(|s| {
-        if s.update_busy.is_some() {
-            return None;
-        }
-        let rel = s.update.clone()?;
-        s.update_busy = Some("Updating…");
-        Some((s.ctl as isize, rel))
-    });
-    let Some((ctl, rel)) = job else { return };
-    std::thread::spawn(move || {
-        let r = match std::env::current_exe() {
-            Ok(exe) => update::install(&rel, &exe),
-            Err(e) => Err(update::InstallError::Other(format!("Can't find the widget's exe: {e}"))),
-        };
-        post_update(ctl, UpdateMsg::Installed { rel, r });
-    });
-}
-
-unsafe fn on_update_msg(msg: UpdateMsg) {
-    let ctl = with(|s| {
-        s.update_busy = None;
-        s.ctl
-    });
-    match msg {
-        UpdateMsg::Checked { manual, r } => {
-            SetTimer(ctl, T_UPDATE, UPDATE_EVERY_MS, None);
-            let current = concat!("v", env!("CARGO_PKG_VERSION"));
-            match r {
-                Ok(Some(rel)) => {
-                    let tag = rel.tag.clone();
-                    with(|s| s.update = Some(rel));
-                    if manual {
-                        let text = format!(
-                            "Version {tag} is available (you have {current}).\n\nUpdate now? The widget restarts by itself."
-                        );
-                        if message(&text, MB_YESNO | MB_ICONINFORMATION) == IDYES {
-                            start_update_install();
-                        }
-                    }
-                }
-                Ok(None) => {
-                    with(|s| s.update = None);
-                    if manual {
-                        message(&format!("You have the latest version ({current})."), MB_OK | MB_ICONINFORMATION);
-                    }
-                }
-                Err(e) => {
-                    if manual {
-                        message(&format!("Couldn't check for updates:\n\n{e}"), MB_OK | MB_ICONWARNING);
-                    }
-                }
-            }
-        }
-        UpdateMsg::Installed { rel, r } => match r {
-            Ok(()) => {
-                let exe = std::env::current_exe().unwrap_or_default();
-                if let Err(e) = std::process::Command::new(&exe).arg(update::UPDATED_ARG).spawn() {
-                    message(
-                        &format!("{} was installed but couldn't be started:\n\n{e}\n\nStart the widget again by hand.", rel.tag),
-                        MB_OK | MB_ICONWARNING,
-                    );
-                }
-                quit();
-            }
-            Err(update::InstallError::NoAccess) => {
-                let folder = std::env::current_exe()
-                    .ok()
-                    .and_then(|p| p.parent().map(|d| d.display().to_string()))
-                    .unwrap_or_default();
-                message(
-                    &format!(
-                        "The widget can't update itself in\n{folder}\nbecause that folder needs administrator rights.\n\n\
-                         The download page will open so you can replace the exe by hand. Keeping the widget in a folder \
-                         of your own, like %LOCALAPPDATA%\\Programs\\ClaudeUsageWidget, lets it update itself."
-                    ),
-                    MB_OK | MB_ICONINFORMATION,
-                );
-                open_url(&rel.page);
-            }
-            Err(update::InstallError::Other(e)) => {
-                message(&format!("Updating to {} failed:\n\n{e}", rel.tag), MB_OK | MB_ICONWARNING);
-            }
-        },
     }
 }
 
@@ -1378,7 +1363,7 @@ unsafe fn show_menu() {
     let side = if vertical { w!("Show on the top side") } else { w!("Show on the left side") };
     AppendMenuW(custom, tick(ID_ON_LEFT), ID_ON_LEFT, side);
     // Only matters with more than one account.
-    let n_accounts = with(|s| s.accounts.len());
+    let n_accounts = with(|s| s.accounts.iter().filter(|a| a.visible).count());
     let per = CreatePopupMenu();
     for n in 1..=render::MAX_ROWS_PER_COLUMN {
         let text = wide(&n.to_string());
@@ -1389,7 +1374,7 @@ unsafe fn show_menu() {
     AppendMenuW(menu, MF_POPUP, custom as usize, w!("Customize"));
     let accounts = CreatePopupMenu();
     AppendMenuW(accounts, MF_STRING, ID_ADD_ACCOUNT, w!("Add account…"));
-    let labels = with(|s| s.accounts.iter().map(|a| a.label.clone()).collect::<Vec<_>>());
+    let labels = with(|s| s.accounts.iter().filter(|a| a.kind == Kind::Claude).map(|a| a.label.clone()).collect::<Vec<_>>());
     if !labels.is_empty() {
         AppendMenuW(accounts, MF_SEPARATOR, 0, null());
     }
@@ -1400,6 +1385,22 @@ unsafe fn show_menu() {
         AppendMenuW(accounts, removable, ID_REMOVE_BASE + i, text.as_ptr());
     }
     AppendMenuW(menu, MF_POPUP, accounts as usize, w!("Accounts"));
+    AppendMenuW(menu, tick(ID_SHOW_CODEX), ID_SHOW_CODEX, w!("Show Codex"));
+    AppendMenuW(menu, tick(ID_SHOW_AGY), ID_SHOW_AGY, w!("Show agy"));
+    let (groups, selected) = with(|s| {
+        let selected = s.accounts.iter().find(|a| a.kind == Kind::Agy).and_then(|a| a.group.clone());
+        (s.agy_groups.clone(), selected)
+    });
+    let group_menu = CreatePopupMenu();
+    for (i, group) in groups.iter().enumerate() {
+        let text = wide(&group.replace('&', "&&"));
+        AppendMenuW(group_menu, MF_STRING, ID_AGY_GROUP_BASE + i, text.as_ptr());
+    }
+    if let Some(i) = groups.iter().position(|g| Some(g) == selected.as_ref()) {
+        CheckMenuRadioItem(group_menu, 0, groups.len() as u32 - 1, i as u32, MF_BYPOSITION);
+    }
+    let group_flags = if groups.is_empty() { MF_POPUP | MF_GRAYED } else { MF_POPUP };
+    AppendMenuW(menu, group_flags, group_menu as usize, w!("agy group"));
     AppendMenuW(menu, tick(ID_AUTOSTART), ID_AUTOSTART, w!("Start with Windows"));
     if DEV {
         AppendMenuW(menu, tick(ID_FAKE_DATA), ID_FAKE_DATA, w!("Use fake data (dev only)"));
@@ -1407,7 +1408,10 @@ unsafe fn show_menu() {
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, ID_REFRESH, w!("Refresh now"));
-    AppendMenuW(menu, MF_STRING, ID_OPEN, w!("Open usage page"));
+    let pages = CreatePopupMenu();
+    AppendMenuW(pages, MF_STRING, ID_OPEN, w!("Claude"));
+    AppendMenuW(pages, MF_STRING, ID_OPEN_CODEX, w!("Codex"));
+    AppendMenuW(menu, MF_POPUP, pages as usize, w!("Open usage page"));
     // Only when claude-swap was installed at launch.
     let (cswap, running) = with(|s| (s.cswap.clone(), s.cswap_running));
     if cswap.is_some() {
@@ -1418,14 +1422,6 @@ unsafe fn show_menu() {
         };
         AppendMenuW(menu, flags, ID_CSWAP, text);
     }
-    let (busy, new_tag) = with(|s| (s.update_busy, s.update.as_ref().map(|r| r.tag.clone())));
-    let update_text = match (busy, &new_tag) {
-        (Some(b), _) => b.to_string(),
-        (None, Some(tag)) => format!("Update to {tag}"),
-        (None, None) => "Check for updates".to_string(),
-    };
-    let update_flags = if busy.is_some() { MF_STRING | MF_GRAYED } else { MF_STRING };
-    AppendMenuW(menu, update_flags, ID_UPDATE, wide(&update_text).as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit"));
     refresh_menu(menu);
@@ -1452,16 +1448,16 @@ unsafe fn show_menu() {
             remove_account(id - ID_REMOVE_BASE);
         }
         ID_OPEN => open_usage_page(),
+        ID_OPEN_CODEX => open_url("https://chatgpt.com/codex/settings/usage"),
+        id if (ID_AGY_GROUP_BASE..ID_AGY_GROUP_BASE + groups.len()).contains(&id) => {
+            let group = groups[id - ID_AGY_GROUP_BASE].clone();
+            write_string_setting("AgyGroup", &group);
+            with(|s| s.agy_group = Some(group));
+            refetch_source(Kind::Agy);
+        }
         ID_CSWAP => {
             if let Some(exe) = cswap {
                 run_cswap_switch(exe);
-            }
-        }
-        ID_UPDATE => {
-            if new_tag.is_some() {
-                start_update_install();
-            } else {
-                start_update_check(true);
             }
         }
         ID_EXIT => quit(),
@@ -1475,7 +1471,33 @@ thread_local! {
 }
 
 /// Whether a setting's menu item is ticked, or None for items that are not settings.
+fn source_kind(id: usize) -> Option<Kind> {
+    match id {
+        ID_SHOW_CODEX => Some(Kind::Codex),
+        ID_SHOW_AGY => Some(Kind::Agy),
+        _ => None,
+    }
+}
+
+fn refetch_source(kind: Kind) {
+    let id = with(|s| {
+        let a = s.accounts.iter_mut().find(|a| a.kind == kind)?;
+        if a.visible {
+            // Enabling a source or selecting an agy group requests an immediate read.
+            a.last_started = None;
+            a.refetch = a.fetching;
+        }
+        Some(a.id)
+    });
+    if let Some(id) = id {
+        start_fetch(id);
+    }
+}
+
 fn setting_checked(id: usize) -> Option<bool> {
+    if let Some(kind) = source_kind(id) {
+        return with(|s| s.accounts.iter().find(|a| a.kind == kind).map(|a| a.visible));
+    }
     if id == ID_AUTOSTART {
         return Some(autostart_enabled());
     }
@@ -1520,6 +1542,22 @@ fn setting_checked(id: usize) -> Option<bool> {
 
 /// Applies a setting picked in the menu. Returns false for other items.
 fn apply_setting(id: usize) -> bool {
+    if let Some(kind) = source_kind(id) {
+        let (ctl, id, visible) = with(|s| {
+            let a = s.accounts.iter_mut().find(|a| a.kind == kind).unwrap();
+            a.visible = !a.visible;
+            (s.ctl, a.id, a.visible)
+        });
+        write_setting(kind.show_setting(), visible as u32);
+        if visible {
+            refetch_source(kind);
+        } else {
+            unsafe { KillTimer(ctl, T_FETCH_BASE + id as usize) };
+        }
+        ensure_widget();
+        update_tooltip();
+        return true;
+    }
     match id {
         ID_AUTOSTART => set_autostart(!autostart_enabled()),
         ID_SHOW_LEFT => {
@@ -1757,10 +1795,6 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     }
                     ensure_widget(); // the next frame, or the settled numbers
                 }
-                T_UPDATE => {
-                    KillTimer(hwnd, T_UPDATE);
-                    start_update_check(false);
-                }
                 T_TICK => {
                     update_tooltip();
                     // A window just reset: fetch now instead of waiting.
@@ -1770,7 +1804,9 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         s.accounts
                             .iter()
                             .filter(|a| {
-                                if a.error.is_some() {
+                                if !a.visible || a.error.is_some() || a.kind == Kind::Codex
+                                    || (a.kind == Kind::Agy && a.last_started.is_some_and(|at| at.elapsed().as_secs() < u64::from(AGY_MIN_SECS)))
+                                {
                                     return false;
                                 }
                                 let u = a.usage.unwrap_or_default();
@@ -1801,11 +1837,6 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             0
         }
-        WM_APP_UPDATE => {
-            let m = Box::from_raw(lp as *mut UpdateMsg);
-            on_update_msg(*m);
-            0
-        }
         WM_APP_CSWAP => {
             let r = Box::from_raw(lp as *mut Result<(), String>);
             on_cswap_done(*r);
@@ -1823,7 +1854,7 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_POWERBROADCAST => {
             if wp as u32 == PBT_APMRESUMEAUTOMATIC {
-                for id in with(|s| s.accounts.iter().map(|a| a.id).collect::<Vec<_>>()) {
+                for id in with(|s| s.accounts.iter().filter(|a| a.visible).map(|a| a.id).collect::<Vec<_>>()) {
                     SetTimer(hwnd, T_FETCH_BASE + id as usize, 5000, None);
                 }
             }

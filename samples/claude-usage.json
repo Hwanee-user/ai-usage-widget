@@ -1,0 +1,1 @@
+{"five_hour":{"utilization":12.0,"resets_at":"2026-12-22T05:10:00.320228+00:00"},"seven_day":{"utilization":34.5,"resets_at":"2026-12-26T14:10:00+00:00"},"limits":[{"kind":"weekly_scoped","scope":{"model":{"display_name":"Opus"}},"percent":9.0},{"kind":"weekly_scoped","scope":{"model":{"display_name":"Fable"}},"percent":41.5,"resets_at":1794406200}]}

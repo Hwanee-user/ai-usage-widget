@@ -1,90 +1,13 @@
-[![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/AbdoSarmini/claude-usage-widget-for-windows-taskbar/total?style=for-the-badge&logo=claudecode&logoColor=white&labelColor=%23C15F3C)
-](https://github.com/AbdoSarmini/claude-usage-widget-for-windows-taskbar/releases/latest/download/ClaudeUsageWidget.exe)
-# Claude Usage Widget For Windows Taskbar
+﻿# AI Usage Widget
 
-See your Claude **5-hour** and **weekly** usage right on the Windows 11 taskbar, next to the clock.
+Windows 11 작업표시줄에서 Claude 계정별 사용량과 Codex·agy의 5시간 및 주간 사용량을 보여 줍니다. 마우스를 올리면 리셋 시각과 갱신 상태를 볼 수 있습니다. 우클릭 메뉴에서 Codex·agy 표시 여부와 agy 그룹을 선택할 수 있습니다.
 
-<p>
-  <img src="docs/screenshot-light.png" alt="Widget on a light taskbar" width="490"><br>
-  <img src="docs/screenshot-dark.png" alt="Widget on a dark taskbar" width="490">
-</p>
+- **Claude** — Claude Code 로그인으로 Anthropic에서 사용량을 조회합니다. 여러 계정과 Fable 주간 한도를 지원합니다.
+- **Codex** — `CODEX_HOME` 또는 `%USERPROFILE%\.codex`의 로컬 세션 로그를 읽습니다. 마지막 사용 시점의 값이며, 6시간이 지나면 흐리게 표시합니다.
+- **agy** — `agy usage --json`을 주기적으로 실행합니다. 기본 실행 파일은 `%USERPROFILE%\.gemini\bin\agy.exe`이며, 파일이 없으면 PATH에서 찾습니다.
 
-### ⬇️ [Download ClaudeUsageWidget.exe](https://github.com/AbdoSarmini/claude-usage-widget-for-windows-taskbar/releases/latest/download/ClaudeUsageWidget.exe)
+설정은 `HKEY_CURRENT_USER\Software\AiUsageWidgetRs`에 저장합니다. 문자열 값 `AgyPath`로 실행 경로를 지정할 수 있으며, `AgyGroup`은 표시할 그룹 이름입니다.
 
-One small file (~450 KB). No installer, nothing else to download.
+오프라인 빌드는 `cmd /d /c build-xwin.cmd`로 실행합니다. 캐시된 MSVC CRT 및 Windows SDK 라이브러리와 Rust MSVC 도구 체인이 필요합니다. 결과 파일은 `target\release\ai-usage-widget.exe`입니다.
 
-## Features
-
-- Always visible in the taskbar, not hidden in the tray.
-- Tiny: about 5 MB of memory and near-zero CPU.
-- Turns orange above 75% and red above 95%, like Claude Code.
-- Hover for reset times and details.
-- Follows your light or dark Windows theme.
-- Multiple Claude Code accounts at once.
-- Customizable size, icon, labels and rings.
-- Updates itself with one click (only when you ask).
-
-## Requirements
-
-- Windows 11.
-- [Claude Code](https://code.claude.com/docs/en/setup) signed in with a Claude subscription (Pro, Max, Team or Enterprise). Run `claude` once and sign in; it doesn't need to stay open.
-
-API keys and the Claude desktop app / claude.ai alone aren't supported.
-
-## Install
-
-1. Download the exe and put it somewhere permanent, e.g. `%LOCALAPPDATA%\Programs\ClaudeUsageWidget\`.
-2. Double-click it. The widget appears left of the tray icons.
-3. Right-click it and tick **Start with Windows**.
-
-> **"Windows protected your PC"?** The exe isn't code-signed. Click **More info → Run anyway**, or [build it yourself](#build-from-source).
-
-## Usage
-
-<img src="docs/screenshot-menu.png" alt="The widget's right-click menu" width="377">
-
-- **Hover** for details, **left-click** to open your usage page on claude.ai.
-- **Right-click** for everything else: update interval, show remaining instead of used, customize the look, add accounts, start with Windows, check for updates and exit.
-
-### Multiple accounts
-
-If you run Claude Code with another config folder (e.g. `CLAUDE_CONFIG_DIR=$HOME\.claude-work`), right-click → **Accounts → Add account…** and pick that folder. Each account gets its own row.
-
-## Troubleshooting
-
-| Problem | Fix |
-|---|---|
-| Numbers dimmed, tooltip says to sign in | Run `claude` and sign in again. |
-| `–` instead of numbers | Check your internet, or hover for the error. |
-| Widget overlaps app icons | Make it narrower under **Customize** (hide labels or icon, smaller font). |
-| Not on my second monitor | Only the main taskbar is supported. |
-
-## Privacy
-
-Your usage is read from Anthropic (`api.anthropic.com`, `platform.claude.com`), the same servers Claude Code uses. Update checks go to GitHub. Your login stays on your PC. No analytics or telemetry.
-
-## Uninstall
-
-Untick **Start with Windows**, click **Exit**, and delete the exe. Settings live in `HKEY_CURRENT_USER\Software\ClaudeUsageWidget`.
-
-## Build from source
-
-The standard build requires [Rust](https://rustup.rs/) (MSVC toolchain), Visual Studio Build Tools, and the Windows SDK.
-
-```
-git clone https://github.com/AbdoSarmini/claude-usage-widget-for-windows-taskbar
-cd claude-usage-widget-for-windows-taskbar
-cargo build --release
-```
-
-On this PC, run `build-xwin.cmd` for an offline release build. It requires the Rust
-`x86_64-pc-windows-msvc` toolchain and MSVC CRT and Windows SDK libraries already
-cached by `cargo xwin cache xwin`.
-
-## Disclaimer
-
-Unofficial community project, not affiliated with or endorsed by Anthropic. "Claude" is a trademark of Anthropic.
-
-## License
-
-[MIT](LICENSE)
+[원본 Claude Usage Widget](https://github.com/AbdoSarmini/claude-usage-widget-for-windows-taskbar) · [MIT 라이선스](LICENSE)
