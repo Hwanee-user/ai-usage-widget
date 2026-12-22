@@ -56,8 +56,10 @@ pub(crate) fn codex_has_history() -> bool {
 
 pub(crate) fn codex() -> Result<Reading, FetchError> {
     let mut files = Vec::new();
+    let mut has_history = false;
     if let Some(sessions) = codex_sessions() {
         any_codex_rollout(sessions, |entry| {
+            has_history = true;
             if let Ok(time) = entry.metadata().and_then(|m| m.modified()) {
                 files.push((time, entry.path()));
             }
@@ -66,7 +68,13 @@ pub(crate) fn codex() -> Result<Reading, FetchError> {
     }
     files.sort_unstable_by(|a, b| b.cmp(a));
     files.iter().take(5).find_map(|(_, path)| read_tail(path).ok().flatten())
-        .ok_or_else(|| FetchError::Other("codex 사용 기록이 없습니다".into()))
+        .ok_or_else(|| {
+            if has_history {
+                FetchError::Other("codex 사용량 기록을 읽을 수 없습니다".into())
+            } else {
+                FetchError::NotSetUp("codex 사용 기록이 없습니다".into())
+            }
+        })
 }
 
 fn read_tail(path: &Path) -> std::io::Result<Option<Reading>> {
@@ -130,7 +138,7 @@ pub(crate) fn find_agy(path: Option<&Path>) -> Option<PathBuf> {
 
 pub(crate) fn agy(path: Option<&Path>, group: Option<&str>) -> Result<Reading, FetchError> {
     let exe = find_agy(path)
-        .ok_or_else(|| FetchError::Other("agy를 찾을 수 없습니다".into()))?;
+        .ok_or_else(|| FetchError::NotSetUp("agy를 찾을 수 없습니다".into()))?;
     let work = PathBuf::from(std::env::var_os("LOCALAPPDATA")
         .ok_or_else(|| FetchError::Other("LOCALAPPDATA를 확인할 수 없습니다".into()))?)
         .join("AiUsageWidgetRs\\agy-empty");

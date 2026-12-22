@@ -44,6 +44,9 @@ const ID_OPEN_CODEX: usize = 24;
 const ID_SHOW_CLAUDE: usize = 27;
 const ID_SHOW_CODEX: usize = 25;
 const ID_SHOW_AGY: usize = 26;
+const ID_LOGIN_CLAUDE: usize = 28;
+const ID_LOGIN_CODEX: usize = 29;
+const ID_LOGIN_AGY: usize = 30;
 const ID_AGY_GROUP_BASE: usize = 1000;
 const ID_CSWAP: usize = 9;
 const ID_AUTOSTART: usize = 3;
@@ -174,7 +177,7 @@ struct Account {
     /// While the numbers roll: the usage before the last update, and when it arrived.
     prev: Option<(api::Usage, Instant)>,
     last_ok: Option<i64>,
-    error: Option<String>,
+    error: Option<api::FetchError>,
     fetching: bool,
     /// Rate-limit errors in a row; each one doubles the wait.
     rate_limited: u32,
@@ -490,7 +493,7 @@ fn on_result(res: FetchResult) {
                 a.last_ok = Some(now());
                 a.error = None;
             }
-            Err(e) => a.error = Some(e.message()),
+            Err(e) => a.error = Some(e),
         }
         if limited {
             a.rate_limited += 1;
@@ -796,6 +799,8 @@ fn tooltip_text(s: &State) -> String {
             };
             out += &format!("\n\n{}. {}", i + 1, a.account_label());
             out += &format!(" ({}열 {}행)", i / per + 1, i % per + 1);
+        } else if a.kind != Kind::Claude {
+            out += &format!("\n{}", a.account_label());
         }
         let u = a.display_usage(a.usage.unwrap_or_default());
         if a.usage.is_some() {
@@ -818,7 +823,10 @@ fn tooltip_text(s: &State) -> String {
             out += &format!("\n  {detail}");
         }
         if let Some(e) = &a.error {
-            out += &format!("\n{indent}⚠ {e}");
+            out += &format!("\n{indent}⚠ {}", e.message());
+            if matches!(e, api::FetchError::NoLogin | api::FetchError::LoginExpired | api::FetchError::NotSetUp(_)) {
+                out += &format!("\n{indent}→ 우클릭 > 로그인·설치 안내");
+            }
         } else if a.usage.is_none() {
             out += &format!("\n{indent}불러오는 중…");
         }
@@ -1248,6 +1256,91 @@ fn open_usage_page() {
     open_url(USAGE_URL);
 }
 
+fn find_cli(names: &[&str], home_bin: Option<PathBuf>) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH");
+    path.iter().flat_map(std::env::split_paths).chain(home_bin).filter(|dir| dir.is_absolute()).find_map(|dir| {
+        names.iter().map(|name| dir.join(name))
+            .find(|path| path.is_file())
+    })
+}
+
+unsafe fn show_login_guide(show_id: usize, kind: Kind) {
+    if LOGIN_GUIDE_OPEN.replace(true) {
+        return;
+    }
+    if setting_checked(show_id) == Some(false) {
+        apply_setting(show_id);
+    }
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let agy_path = with(|s| s.agy_path.clone());
+    let (name, exe, notice, url) = match kind {
+        Kind::Claude => (
+            "Claude Code",
+            find_cli(&["claude.exe", "claude.cmd"], home.as_ref().map(|p| p.join(r".local\bin"))),
+            "새 창에서 Claude Code 로그인을 마치면 위젯이 자동으로 사용량을 읽습니다. 로그인 후 창은 닫아도 됩니다.",
+            "https://code.claude.com/docs/en/setup",
+        ),
+        Kind::Codex => (
+            "Codex",
+            find_cli(&["codex.cmd", "codex.exe"], None),
+            "새 창에서 Codex에 로그인한 뒤, 질문을 한 번 보내야 사용 기록이 생겨 위젯에 표시됩니다.",
+            "https://github.com/openai/codex",
+        ),
+        Kind::Agy => (
+            "agy",
+            sources::find_agy(agy_path.as_deref()),
+            "새 창에서 agy 로그인을 마치면 위젯이 자동으로 사용량을 읽습니다.",
+            "https://antigravity.google/download",
+        ),
+    };
+    if let Some(exe) = exe {
+        message(notice, MB_OK | MB_ICONINFORMATION);
+        if let Err(e) = launch_login_console(&exe, home.as_deref(), kind == Kind::Agy) {
+            message(&format!("{name} 로그인 창을 열 수 없습니다. {e}"), MB_OK | MB_ICONERROR);
+        }
+    } else {
+        let prompt = format!("{name}가 설치되어 있지 않습니다. 설치 안내 페이지를 열까요?");
+        if message(&prompt, MB_YESNO | MB_ICONQUESTION) == IDYES {
+            open_url(url);
+        }
+    }
+    LOGIN_GUIDE_OPEN.set(false);
+}
+
+fn launch_login_console(exe: &Path, home: Option<&Path>, agy: bool) -> std::io::Result<()> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
+
+    let home = home.ok_or_else(|| std::io::Error::new(
+        std::io::ErrorKind::NotFound, "USERPROFILE을 확인할 수 없습니다",
+    ))?;
+    let system_root = std::env::var_os("SystemRoot").ok_or_else(|| std::io::Error::new(
+        std::io::ErrorKind::NotFound, "SystemRoot를 확인할 수 없습니다",
+    ))?;
+    // cmd needs a regular drive or UNC path. Keep the original UTF-16 spelling.
+    let path: Vec<u16> = exe.as_os_str().encode_wide().collect();
+    let prefix: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+    let drive_prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let path = if let Some(rest) = path.strip_prefix(prefix.as_slice()) {
+        std::ffi::OsString::from_wide(&[&[92u16, 92][..], rest].concat())
+    } else {
+        std::ffi::OsString::from_wide(path.strip_prefix(drive_prefix.as_slice()).unwrap_or(&path))
+    };
+    // Expand the path once inside quotes so percent signs in the path stay literal.
+    std::process::Command::new(PathBuf::from(system_root).join(r"System32\cmd.exe"))
+        .current_dir(home)
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .env("AI_USAGE_WIDGET_LOGIN_CLI", path)
+        .raw_arg(if agy {
+            r#"/d /v:off /s /k ""%AI_USAGE_WIDGET_LOGIN_CLI%" login""#
+        } else {
+            r#"/d /v:off /s /k ""%AI_USAGE_WIDGET_LOGIN_CLI%"""#
+        })
+        .spawn()?;
+    Ok(())
+}
+
 fn open_url(url: &str) {
     unsafe {
         ShellExecuteW(null_mut(), w!("open"), wide(url).as_ptr(), null(), null(), SW_SHOWNORMAL);
@@ -1357,6 +1450,9 @@ unsafe fn hide_menu_tip() {
 }
 
 unsafe fn show_menu() {
+    if LOGIN_GUIDE_OPEN.get() {
+        return;
+    }
     let ctl = with(|s| s.ctl);
     let menu = CreatePopupMenu();
     // Settings first, then the everyday actions next to Exit, closest to the
@@ -1460,6 +1556,11 @@ unsafe fn show_menu() {
     }
     let group_flags = if groups.is_empty() { MF_POPUP | MF_GRAYED } else { MF_POPUP };
     AppendMenuW(menu, group_flags, group_menu as usize, w!("agy 그룹"));
+    let login_menu = CreatePopupMenu();
+    AppendMenuW(login_menu, MF_STRING, ID_LOGIN_CLAUDE, w!("Claude Code 로그인"));
+    AppendMenuW(login_menu, MF_STRING, ID_LOGIN_CODEX, w!("Codex 로그인"));
+    AppendMenuW(login_menu, MF_STRING, ID_LOGIN_AGY, w!("agy 로그인"));
+    AppendMenuW(menu, MF_POPUP, login_menu as usize, w!("로그인·설치 안내"));
     AppendMenuW(menu, tick(ID_AUTOSTART), ID_AUTOSTART, w!("Windows 시작 시 실행"));
     if DEV {
         AppendMenuW(menu, tick(ID_FAKE_DATA), ID_FAKE_DATA, w!("가상 데이터 사용 (개발용)"));
@@ -1511,6 +1612,9 @@ unsafe fn show_menu() {
             start_fetch_all();
         }
         ID_ADD_ACCOUNT => add_account(),
+        ID_LOGIN_CLAUDE => show_login_guide(ID_SHOW_CLAUDE, Kind::Claude),
+        ID_LOGIN_CODEX => show_login_guide(ID_SHOW_CODEX, Kind::Codex),
+        ID_LOGIN_AGY => show_login_guide(ID_SHOW_AGY, Kind::Agy),
         id if (ID_REMOVE_BASE..ID_REMOVE_BASE + labels.len()).contains(&id) => {
             remove_account(labels[id - ID_REMOVE_BASE].0);
         }
@@ -1535,6 +1639,7 @@ unsafe fn show_menu() {
 thread_local! {
     /// The context menu while it is open.
     static MENU: Cell<HMENU> = const { Cell::new(null_mut()) };
+    static LOGIN_GUIDE_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether a setting's menu item is ticked, or None for items that are not settings.

@@ -42,6 +42,7 @@ pub enum FetchError {
     NoLogin,
     /// Login rejected and could not be refreshed: user must sign in again.
     LoginExpired,
+    NotSetUp(String),
     RateLimited,
     /// Another process is refreshing; try again shortly.
     Busy,
@@ -55,7 +56,7 @@ impl FetchError {
             FetchError::LoginExpired => "로그인이 만료되었습니다. claude를 실행해 다시 로그인하세요.".into(),
             FetchError::RateLimited => "요청 한도를 초과했습니다. 잠시 후 다시 시도합니다.".into(),
             FetchError::Busy => "로그인을 갱신하고 있습니다. 잠시 후 다시 시도합니다.".into(),
-            FetchError::Other(s) => s.clone(),
+            FetchError::NotSetUp(s) | FetchError::Other(s) => s.clone(),
         }
     }
 }
