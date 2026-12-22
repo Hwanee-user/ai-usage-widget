@@ -1160,50 +1160,179 @@ fn find_cli(names: &[&str], home_bin: Option<PathBuf>) -> Option<PathBuf> {
     })
 }
 
+fn claude_extension_version(name: &str) -> Option<[u32; 3]> {
+    let (version, platform) = name.strip_prefix("anthropic.claude-code-")?.split_once('-')?;
+    if !platform.split('-').all(|part| {
+        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric())
+    }) {
+        return None;
+    }
+    let mut parts = version.split('.');
+    let mut version = [0; 3];
+    for number in &mut version {
+        let part = parts.next()?;
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *number = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(version)
+}
+
+fn find_claude_extension(home: &Path) -> Option<PathBuf> {
+    [".vscode", ".vscode-insiders", ".cursor"].into_iter().find_map(|editor| {
+        std::fs::read_dir(home.join(editor).join("extensions")).ok()?
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let version = claude_extension_version(entry.file_name().to_str()?)?;
+                let exe = entry.path().join(r"resources\native-binary\claude.exe");
+                exe.is_file().then_some((version, exe))
+            })
+            .max()
+            .map(|(_, exe)| exe)
+    })
+}
+
+#[cfg(test)]
+mod login_guide_tests {
+    use super::*;
+
+    #[test]
+    fn parses_numeric_claude_extension_versions() {
+        assert_eq!(claude_extension_version("anthropic.claude-code-2.1.10-win32-x64"), Some([2, 1, 10]));
+        assert_eq!(claude_extension_version("anthropic.claude-code-2.1.9-win32-x64"), Some([2, 1, 9]));
+        for name in [
+            "other.claude-code-2.1.10-win32-x64",
+            "anthropic.claude-code-2.one.10-win32-x64",
+            "anthropic.claude-code-2.1.10",
+            "anthropic.claude-code-2.1.10-",
+        ] {
+            assert_eq!(claude_extension_version(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn finds_newest_existing_binary_in_editor_order() {
+        struct TestHome(PathBuf);
+        impl Drop for TestHome {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let home = std::env::temp_dir().join(format!(
+            "ai-usage-widget-login-{}-{}", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        std::fs::create_dir(&home).unwrap();
+        let home = TestHome(home);
+        let binary = |editor: &str, version: &str| {
+            home.0.join(editor).join("extensions")
+                .join(format!("anthropic.claude-code-{version}-win32-x64"))
+                .join(r"resources\native-binary\claude.exe")
+        };
+        let older = binary(".vscode", "2.1.9");
+        let newest = binary(".vscode", "2.1.10");
+        let missing = binary(".vscode", "2.1.11");
+        let insiders = binary(".vscode-insiders", "3.0.0");
+        let cursor = binary(".cursor", "4.0.0");
+        std::fs::create_dir_all(missing.parent().unwrap()).unwrap();
+        for exe in [&older, &newest, &insiders, &cursor] {
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::write(exe, []).unwrap();
+        }
+        assert_eq!(find_claude_extension(&home.0), Some(newest.clone()));
+        std::fs::remove_file(newest).unwrap();
+        assert_eq!(find_claude_extension(&home.0), Some(older.clone()));
+        std::fs::remove_file(older).unwrap();
+        assert_eq!(find_claude_extension(&home.0), Some(insiders.clone()));
+        std::fs::remove_file(insiders).unwrap();
+        assert_eq!(find_claude_extension(&home.0), Some(cursor.clone()));
+        std::fs::remove_file(cursor).unwrap();
+        assert_eq!(find_claude_extension(&home.0), None);
+    }
+}
+
 unsafe fn show_login_guide(show_id: usize, kind: Kind) {
     if LOGIN_GUIDE_OPEN.replace(true) {
         return;
     }
+    show_login_guide_inner(show_id, kind);
+    LOGIN_GUIDE_OPEN.set(false);
+}
+
+unsafe fn show_login_guide_inner(show_id: usize, kind: Kind) {
     if setting_checked(show_id) == Some(false) {
         apply_setting(show_id);
     }
+    let already_logged_in = match kind {
+        Kind::Claude | Kind::Agy if with(|s| s.fake_data) => false,
+        Kind::Claude => {
+            let dir = api::default_dir();
+            api::has_login(&dir) && !with(|s| s.claude_accounts().any(|a| {
+                same_dir(&a.dir, &dir)
+                    && matches!(a.error, Some(api::FetchError::NoLogin | api::FetchError::LoginExpired))
+            }))
+        }
+        Kind::Codex => sources::codex_has_history(),
+        Kind::Agy => with(|s| s.accounts.iter().any(|a| {
+            a.kind == Kind::Agy && a.usage.is_some() && a.error.is_none()
+        })),
+    };
+    if already_logged_in {
+        let prompt = match kind {
+            Kind::Claude => "Claude Code에 이미 로그인되어 있습니다.\n\n다시 로그인할까요?",
+            Kind::Codex => "Codex 사용 기록이 이미 있습니다.\n\n그래도 Codex를 열까요?",
+            Kind::Agy => "agy에 이미 로그인되어 있습니다.\n\n다시 로그인할까요?",
+        };
+        if message(prompt, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES {
+            return;
+        }
+    }
+
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
     let agy_path = with(|s| s.agy_path.clone());
-    let (name, exe, notice, url) = match kind {
+    let (name, exe, args, notice, url) = match kind {
         Kind::Claude => (
             "Claude Code",
-            find_cli(&["claude.exe", "claude.cmd"], home.as_ref().map(|p| p.join(r".local\bin"))),
+            find_cli(&["claude.exe", "claude.cmd"], home.as_ref().map(|p| p.join(r".local\bin")))
+                .or_else(|| home.as_deref().filter(|p| p.is_absolute()).and_then(find_claude_extension)),
+            " auth login",
             "새 창에서 Claude Code 로그인을 마치면 위젯이 자동으로 사용량을 읽습니다. 로그인 후 창은 닫아도 됩니다.",
             "https://code.claude.com/docs/en/setup",
         ),
         Kind::Codex => (
             "Codex",
             find_cli(&["codex.cmd", "codex.exe"], None),
+            "",
             "새 창에서 Codex에 로그인한 뒤, 질문을 한 번 보내야 사용 기록이 생겨 위젯에 표시됩니다.",
             "https://github.com/openai/codex",
         ),
         Kind::Agy => (
             "agy",
             sources::find_agy(agy_path.as_deref()),
+            " login",
             "새 창에서 agy 로그인을 마치면 위젯이 자동으로 사용량을 읽습니다.",
             "https://antigravity.google/download",
         ),
     };
     if let Some(exe) = exe {
         message(notice, MB_OK | MB_ICONINFORMATION);
-        if let Err(e) = launch_login_console(&exe, home.as_deref(), kind == Kind::Agy) {
+        if let Err(e) = launch_login_console(&exe, home.as_deref(), args) {
             message(&format!("{name} 로그인 창을 열 수 없습니다. {e}"), MB_OK | MB_ICONERROR);
         }
     } else {
-        let prompt = format!("{name}가 설치되어 있지 않습니다. 설치 안내 페이지를 열까요?");
+        let prompt = match (already_logged_in, kind) {
+            (true, Kind::Claude | Kind::Agy) => format!("로그인에 쓸 {name}를 찾지 못했습니다. 설치 안내 페이지를 열까요?"),
+            (true, Kind::Codex) => "실행할 Codex를 찾지 못했습니다. 설치 안내 페이지를 열까요?".into(),
+            (false, _) => format!("{name}가 설치되어 있지 않습니다. 설치 안내 페이지를 열까요?"),
+        };
         if message(&prompt, MB_YESNO | MB_ICONQUESTION) == IDYES {
             open_url(url);
         }
     }
-    LOGIN_GUIDE_OPEN.set(false);
 }
 
-fn launch_login_console(exe: &Path, home: Option<&Path>, agy: bool) -> std::io::Result<()> {
+fn launch_login_console(exe: &Path, home: Option<&Path>, args: &'static str) -> std::io::Result<()> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
@@ -1228,11 +1357,7 @@ fn launch_login_console(exe: &Path, home: Option<&Path>, agy: bool) -> std::io::
         .current_dir(home)
         .creation_flags(CREATE_NEW_CONSOLE)
         .env("AI_USAGE_WIDGET_LOGIN_CLI", path)
-        .raw_arg(if agy {
-            r#"/d /v:off /s /k ""%AI_USAGE_WIDGET_LOGIN_CLI%" login""#
-        } else {
-            r#"/d /v:off /s /k ""%AI_USAGE_WIDGET_LOGIN_CLI%"""#
-        })
+        .raw_arg(format!(r#"/d /v:off /s /k ""%AI_USAGE_WIDGET_LOGIN_CLI%"{args}""#))
         .spawn()?;
     Ok(())
 }
