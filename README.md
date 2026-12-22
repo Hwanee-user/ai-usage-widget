@@ -5,6 +5,10 @@ Windows 11 작업표시줄 시계 옆에 **Claude · Codex · agy(Antigravity CL
 
 *A fork of Claude Usage Widget that also shows Codex CLI and Antigravity CLI (agy) usage on the Windows 11 taskbar. UI in Korean.*
 
+| 아이콘 (기본) | 아이콘+이름 |
+| --- | --- |
+| ![아이콘 모드](docs/screenshot-icons.png) | ![아이콘+이름 모드](docs/screenshot-icons-names.png) |
+
 ## 보여 주는 것
 
 | 줄 | 읽는 곳 | 참고 |
