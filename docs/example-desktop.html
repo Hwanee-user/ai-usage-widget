@@ -1,0 +1,202 @@
+﻿<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<title>AI 사용량 위젯 예시 화면</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { width: 1280px; height: 720px; margin: 0; overflow: hidden; }
+  body {
+    position: relative;
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", sans-serif;
+    color: #e6eaf0;
+    background:
+      radial-gradient(ellipse at 18% 90%, #315063, transparent 57%),
+      radial-gradient(ellipse at 65% 6%, #3b3955, transparent 62%),
+      linear-gradient(155deg, #24283c, #161e2a 68%);
+  }
+  .defs { position: absolute; width: 0; height: 0; }
+  .caption { position: absolute; top: 24px; left: 28px; margin: 0; font-size: 16px; color: #d1d8e5; }
+  .window {
+    position: absolute; left: 98px; top: 205px; width: 459px; height: 286px;
+    border: 1px solid #ffffff28; border-radius: 12px; overflow: hidden;
+    background: #252e3a; color: #c2cbd8; box-shadow: 0 20px 42px #10172266;
+  }
+  .titlebar {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 0 16px; height: 40px; font-size: 15px; background: #303946;
+  }
+  .notes { padding: 23px 28px; }
+  .notes h2 { margin: 0 0 12px; font-size: 22px; font-weight: 600; }
+  .notes ul { padding-left: 22px; margin: 0; font-size: 17px; line-height: 1.9; }
+  .taskbar {
+    position: absolute; inset: auto 0 0; height: 48px; background: #181d28;
+    box-shadow: inset 0 1px #ffffff26;
+  }
+  .apps { position: absolute; left: 50%; top: 0; transform: translateX(-50%); }
+  .tray { position: absolute; right: 13px; top: 0; display: flex; height: 48px; align-items: center; gap: 9px; }
+  .clock { width: 82px; text-align: right; font-size: 14px; line-height: 18px; }
+  .clock time { display: block; }
+  .zoom {
+    position: absolute; left: 804px; top: 26px; width: 437px; padding: 16px 18px;
+    border: 2px solid #7DB4FF; border-radius: 12px; background: #181d28;
+    box-shadow: 0 12px 28px #0b101743;
+  }
+  .zoom h2 { margin: 0 0 4px; font-size: 19px; font-weight: 600; }
+  .zoom svg { display: block; width: 382.2px; height: 124.8px; margin: auto; }
+  #widget, .widget-svg { overflow: visible; }
+  .tooltip {
+    position: absolute; right: 58px; bottom: 56px;
+    margin: 0; padding: 10px 14px; border: 1px solid #d7dae1;
+    border-radius: 7px; background: #f7f8fb; color: #202632;
+    box-shadow: 0 8px 24px #090d1760; font-size: 17px; line-height: 22px;
+    font-family: inherit; white-space: pre;
+  }
+  .widget-label { fill: #fff; fill-opacity: .62; }
+  .widget-value { fill: #fff; font-weight: 600; }
+  .widget-warning { fill: #f5a35c; }
+</style>
+<body>
+<svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <defs>
+    <g id="claude" fill="#d97757">
+      <circle r=".8"/>
+      <path transform="rotate(7.4485)" d="M0,-.8 L5.200,-1 a1,1 0 0 1 0,2 L0,.8 Z"/>
+      <path transform="rotate(37.4485)" d="M0,-.8 L4.264,-1 a1,1 0 0 1 0,2 L0,.8 Z"/>
+      <path transform="rotate(67.4485)" d="M0,-.8 L4.940,-1 a1,1 0 0 1 0,2 L0,.8 Z"/>
+      <path transform="rotate(97.4485)" d="M0,-.8 L4.056,-1 a1,1 0 0 1 0,2 L0,.8 Z"/>
+      <path transform="rotate(127.4485)" d="M0,-.8 L5.200,-1 a1,1 0 0 1 0,2 L0,.8 Z"/>
+      <path transform="rotate(157.4485)" d="M0,-.8 L4.472,-1 a1,1 0 0 1 0,2 L0,.8 Z"/>
+      <path transform="rotate(187.4485)" d="M0,-.8 L4.784,-1 a1,1 0 0 1 0,2 L0,.8 Z"/>
+      <path transform="rotate(217.4485)" d="M0,-.8 L4.160,-1 a1,1 0 0 1 0,2 L0,.8 Z"/>
+      <path transform="rotate(247.4485)" d="M0,-.8 L5.096,-1 a1,1 0 0 1 0,2 L0,.8 Z"/>
+      <path transform="rotate(277.4485)" d="M0,-.8 L4.368,-1 a1,1 0 0 1 0,2 L0,.8 Z"/>
+      <path transform="rotate(307.4485)" d="M0,-.8 L4.680,-1 a1,1 0 0 1 0,2 L0,.8 Z"/>
+      <path transform="rotate(337.4485)" d="M0,-.8 L4.160,-1 a1,1 0 0 1 0,2 L0,.8 Z"/>
+    </g>
+    <symbol id="codex" viewBox="0 0 24 24">
+      <g fill="none" stroke="#fff" stroke-width="1.5" stroke-linejoin="round">
+        <rect id="codex-spoke" x="9.3" y="1.2" width="5.4" height="10.2" rx="2.7"/>
+        <use href="#codex-spoke" transform="rotate(60 12 12)"/>
+        <use href="#codex-spoke" transform="rotate(120 12 12)"/>
+        <use href="#codex-spoke" transform="rotate(180 12 12)"/>
+        <use href="#codex-spoke" transform="rotate(240 12 12)"/>
+        <use href="#codex-spoke" transform="rotate(300 12 12)"/>
+      </g>
+    </symbol>
+    <linearGradient id="gemini" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0" stop-color="#4c8df6"/>
+      <stop offset=".55" stop-color="#6f7bf7"/>
+      <stop offset="1" stop-color="#a56ef2"/>
+    </linearGradient>
+    <symbol id="agy" viewBox="0 0 24 24">
+      <path fill="url(#gemini)" d="M12 0 C12.6 6.2 17.8 11.4 24 12 C17.8 12.6 12.6 17.8 12 24 C11.4 17.8 6.2 12.6 0 12 C6.2 11.4 11.4 6.2 12 0 Z"/>
+    </symbol>
+    <symbol id="widget" viewBox="0 0 147 48">
+      <path d="M79.5 2v13m0 2v13m0 3v13M142.5 2v13m0 2v13m0 3v13"
+            stroke="#fff" stroke-opacity=".22"/>
+      <use href="#claude" transform="translate(14 8.7) scale(.96)"/>
+      <use href="#codex" x="8" y="18" width="12" height="12"/>
+      <use href="#agy" x="8" y="33.3" width="12" height="12"/>
+      <g font-size="12">
+        <text class="widget-label" x="27" y="12.9">5h</text>
+        <text class="widget-label" x="27" y="28.2">5h</text>
+        <text class="widget-label" x="27" y="43.5">5h</text>
+        <text class="widget-label" x="90" y="12.9">주</text>
+        <text class="widget-label" x="90" y="28.2">주</text>
+        <text class="widget-label" x="90" y="43.5">주</text>
+        <g class="widget-value">
+          <text class="widget-warning" x="45" y="12.9">78%</text>
+          <text x="45" y="28.2">18%</text>
+          <text x="45" y="43.5">7%</text>
+          <text x="107" y="12.9">41%</text>
+          <text x="107" y="28.2">35%</text>
+          <text x="107" y="43.5">24%</text>
+        </g>
+      </g>
+    </symbol>
+  </defs>
+</svg>
+
+<p class="caption">예시 화면 · 숫자는 가상의 값입니다</p>
+
+<section class="window" aria-labelledby="notes-title">
+  <div class="titlebar">
+    <span>메모</span>
+    <svg width="88" height="16" viewBox="0 0 88 16" fill="none" stroke="currentColor" aria-hidden="true">
+      <path d="M2 8h10 M38 3h10v10H38z M74 3l10 10m0-10L74 13"/>
+    </svg>
+  </div>
+  <div class="notes">
+    <h2 id="notes-title">오늘 할 일</h2>
+    <ul>
+      <li>이번 주 일정 정리하기</li>
+      <li>읽을 자료 목록 만들기</li>
+      <li>작업 메모 검토하기</li>
+    </ul>
+  </div>
+</section>
+
+<section class="zoom" aria-labelledby="zoom-title">
+  <h2 id="zoom-title">작업표시줄 위젯 (확대)</h2>
+  <svg class="widget-svg" viewBox="0 0 147 48" aria-hidden="true"><use href="#widget"/></svg>
+</section>
+
+<pre class="tooltip">AI 사용량
+
+Claude
+  5시간: 78% 사용 · 22% 남음 · 리셋 1시간 40분 뒤 (오후 4:10)
+  주간: 41% 사용 · 59% 남음 · 리셋 1일 18시간 뒤 (목 오전 9:00)
+  갱신 오후 2:29
+
+Codex
+  5시간: 18% 사용 · 82% 남음 · 리셋 3시간 30분 뒤 (오후 6:00)
+  주간: 35% 사용 · 65% 남음 · 리셋 2일 19시간 뒤 (금 오전 10:00)
+  기준 화 오후 1:55
+  codex 마지막 사용 시점 기준(로컬 기록, 실시간 아님)
+
+agy
+  5시간: 7% 사용 · 93% 남음 · 리셋 2시간 50분 뒤 (오후 5:20)
+  주간: 24% 사용 · 76% 남음 · 리셋 5일 0시간 뒤 (일 오후 3:00)
+  갱신 오후 2:29
+  Gemini 모델 기준
+  Claude and GPT models: 5시간 12% · 주간 29%</pre>
+
+<footer class="taskbar">
+  <svg class="apps" width="224" height="48" viewBox="0 0 224 48" aria-hidden="true">
+    <path d="M14 17h17m-17 7h17m-17 7h17" fill="none" stroke="#aab0ba" stroke-width="2" stroke-linecap="round"/>
+    <g fill="none" stroke="#d1dbe8" stroke-width="1.7" stroke-linecap="round">
+      <circle cx="65" cy="22" r="6"/>
+      <path d="m69.5 26.5 5 5"/>
+    </g>
+    <path fill="#d4b47a" d="M102 18a2 2 0 0 1 2-2h6l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-16a2 2 0 0 1-2-2z"/>
+    <g fill="none" stroke="#b2c6df" stroke-width="1.5">
+      <rect x="148" y="16" width="19" height="16" rx="2"/>
+      <path d="M148 21h19"/>
+    </g>
+    <rect x="181" y="5" width="40" height="38" rx="6" fill="#ffffff12"/>
+    <rect x="193" y="14" width="16" height="19" rx="2" fill="#adbfdd"/>
+    <path d="M197 20h8m-8 4h8m-8 4h5" stroke="#3b4b65" stroke-linecap="round"/>
+    <rect x="197" y="39" width="8" height="2" rx="1" fill="#a6c4e4"/>
+  </svg>
+  <div class="tray">
+    <svg class="widget-svg" width="147" height="48" viewBox="0 0 147 48" role="img"
+         aria-label="Claude 5h 78%, 주 41%. Codex 5h 18%, 주 35%. agy 5h 7%, 주 24%.">
+      <rect y="4" width="147" height="40" rx="4" fill="#fff" fill-opacity=".07"/>
+      <use href="#widget"/>
+      <rect x="-3" y="1" width="153" height="46" rx="5" fill="none" stroke="#7DB4FF" stroke-width="1.5"/>
+    </svg>
+    <svg width="56" height="20" viewBox="0 0 56 20" fill="none" stroke="#e6eaf0"
+         stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="m2 12 4-4 4 4 M18 8q7-6 14 0m-12 3q5-4 10 0m-8 3q3-2 6 0"/>
+      <circle cx="25" cy="16.5" r=".8" fill="#e6eaf0" stroke="none"/>
+      <path d="M40 8h3l4-3v10l-4-3h-3z M50 7q3 3 0 6m2-8q5 5 0 10"/>
+    </svg>
+    <div class="clock">
+      <time datetime="14:30">오후 2:30</time>
+      <time datetime="2027-01-05">2027-01-05</time>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>
