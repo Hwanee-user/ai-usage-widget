@@ -1,23 +1,61 @@
 ﻿# AI Usage Widget
 
-Windows 11 작업표시줄에서 Claude 계정별 사용량과 Codex·agy의 5시간 및 주간 사용량을 보여 줍니다. 마우스를 올리면 리셋 시각과 갱신 상태를 볼 수 있습니다. 우클릭 메뉴에서 Codex·agy 표시 여부와 agy 그룹을 선택할 수 있습니다.
+Windows 11 작업표시줄 시계 옆에 **Claude · Codex · agy(Antigravity CLI)** 의 5시간 / 주간 사용량을 보여 주는 위젯입니다.
+[Claude Usage Widget](https://github.com/AbdoSarmini/claude-usage-widget-for-windows-taskbar)(MIT)을 포크해 Codex와 agy를 더하고, 메뉴와 툴팁을 한국어로 바꿨습니다.
 
-- **Claude** — Claude Code 로그인으로 Anthropic에서 사용량을 조회합니다. 여러 계정과 Fable 주간 한도를 지원합니다.
-- **Codex** — `CODEX_HOME` 또는 `%USERPROFILE%\.codex`의 로컬 세션 로그를 읽습니다. 마지막 사용 시점의 값이며, 6시간이 지나면 흐리게 표시합니다.
-- **agy** — `agy usage --json`을 주기적으로 실행합니다. 기본 실행 파일은 `%USERPROFILE%\.gemini\bin\agy.exe`이며, 파일이 없으면 PATH에서 찾습니다.
+*A fork of Claude Usage Widget that also shows Codex CLI and Antigravity CLI (agy) usage on the Windows 11 taskbar. UI in Korean.*
 
-설정은 `HKEY_CURRENT_USER\Software\AiUsageWidgetRs`에 저장합니다. 문자열 값 `AgyPath`로 실행 경로를 지정할 수 있으며, `AgyGroup`은 표시할 그룹 이름입니다.
+## 보여 주는 것
 
-오프라인 빌드는 `cmd /d /c build-xwin.cmd`로 실행합니다. 캐시된 MSVC CRT 및 Windows SDK 라이브러리와 Rust MSVC 도구 체인이 필요합니다. 결과 파일은 `target\release\ai-usage-widget.exe`입니다.
+| 줄 | 읽는 곳 | 참고 |
+| --- | --- | --- |
+| Claude | Claude Code 로그인으로 Anthropic 사용량 조회 (원본과 같은 방식) | 여러 계정, Fable 주간 한도 지원. 토큰 갱신도 원본처럼 Claude Code와 같은 잠금 규칙으로 처리 |
+| Codex | `CODEX_HOME` 또는 `%USERPROFILE%\.codex`의 로컬 세션 기록 | 인터넷 요청 없음. **codex를 마지막으로 쓴 시점의 값**이며 6시간이 지나면 흐리게 표시 |
+| agy | `agy usage --json`을 주기적으로 실행 | 기본 경로 `%USERPROFILE%\.gemini\bin\agy.exe`, 없으면 PATH에서 찾음. 그룹(예: Gemini Models) 선택 가능 |
 
-[원본 Claude Usage Widget](https://github.com/AbdoSarmini/claude-usage-widget-for-windows-taskbar) · [MIT 라이선스](LICENSE)
+- 75% 넘으면 주황, 95% 넘으면 빨강. 마우스를 올리면 리셋 시각과 갱신 상태가 나옵니다.
+- 우클릭 메뉴: 새로고침, Codex·agy 표시, agy 그룹, 갱신 간격, 남은 양으로 보기, 모양(라벨 표시·글자 크기·원형 표시 등), Claude 계정, Windows 시작 시 실행.
+- **모양 → 라벨 표시**: 이름 / 아이콘(기본) / 아이콘+이름.
+- 설정은 `HKEY_CURRENT_USER\Software\AiUsageWidgetRs`에 저장됩니다(`AgyPath`로 agy 경로, `AgyGroup`으로 그룹 지정 가능).
+- 원본과 달리 **자동 업데이트 기능은 뺐습니다.**
 
-## 라벨 표시와 아이콘 출처
+## 필요 조건
 
-위젯을 우클릭하고 **모양 → 라벨 표시**에서 **이름**, **아이콘**(기본값), **아이콘+이름**을 선택할 수 있습니다.
+- Windows 11
+- 쓰려는 도구에 로그인된 상태: Claude Code(구독 계정), Codex CLI, Antigravity CLI(`agy`). 없는 도구는 메뉴에서 끄면 됩니다.
 
-- Claude 마크는 원본 위젯의 그리기 코드를 사용합니다.
-- OpenAI 로고는 이 PC에 설치된 공식 Codex VS Code 확장의 SVG를 렌더링한 것입니다.
-- Gemini 반짝이는 직접 그린 근사 도형입니다.
+## 빌드
 
-상표는 각 회사의 소유이며, 아이콘은 개인 사용 목적으로 포함했습니다.
+Rust MSVC 툴체인이 필요합니다.
+
+### Visual Studio Build Tools가 있으면
+
+```bat
+cargo build --release
+```
+
+### Build Tools 없이 (cargo-xwin으로 MSVC 라이브러리만 받아서)
+
+```bat
+cargo xwin cache xwin
+cargo vendor --versioned-dirs vendor > .cargo\config.toml
+build-xwin.cmd
+```
+
+`build-xwin.cmd`는 Rust에 들어 있는 `rust-lld`로 링크하고, `vendor/`를 써서 오프라인으로 빌드합니다. 결과는 `target\release\ai-usage-widget.exe`입니다.
+
+## 아이콘
+
+- Claude 마크: 원본 위젯의 그리기 코드
+- Codex 아이콘: 꽃잎 6장 도형을 직접 그림 (`assets/svg/openai.svg`)
+- agy 아이콘: 4각 반짝이 도형을 직접 그림 (`assets/svg/gemini.svg`)
+
+## 고지
+
+비공식 개인 프로젝트이며 Anthropic, OpenAI, Google과 관련이 없고 이들의 승인을 받지 않았습니다.
+Claude, Codex, ChatGPT, Gemini, Antigravity는 각 회사의 상표입니다.
+사용량은 각 도구가 쓰는 것과 같은 경로(로그인 정보, 로컬 기록, 공식 CLI)로 읽으며, 로그인 정보는 PC 밖으로 보내지 않습니다(Claude 사용량 조회 요청 제외).
+
+## 라이선스
+
+[MIT](LICENSE). 원본 저작권 표시를 유지합니다.
